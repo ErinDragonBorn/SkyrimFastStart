@@ -1,0 +1,16 @@
+# Build outputs
+build/
+release/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.log
+*.tmp
+
+# Visual Studio / Editor
+.vs/
+.vscode/
+*.user
+*.suo

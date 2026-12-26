@@ -1,0 +1,303 @@
+#include "../src/common.h"
+#include "../src/dir_cache.h"
+#include "../src/fingerprint.h"
+#include "../src/hash128.h"
+#include "../src/mod_cache.h"
+#include "../src/shader_cache.h"
+
+#include <d3dcompiler.h>
+#include <MinHook.h>
+
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+static void CreateTextFile(const std::wstring& path, const char* content) {
+    std::ofstream ofs(path, std::ios::binary);
+    ofs << content;
+}
+
+static std::vector<std::wstring> EnumDirA(const std::string& pattern) {
+    std::vector<std::wstring> out;
+    WIN32_FIND_DATAA fd{};
+    HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    do {
+        out.push_back(sfs::Utf8ToWide(fd.cFileName));
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return out;
+}
+
+static std::vector<std::wstring> EnumDirW(const std::wstring& pattern) {
+    std::vector<std::wstring> out;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    do {
+        out.push_back(fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return out;
+}
+
+static std::wstring GetEnvW(const wchar_t* name) {
+    wchar_t buf[2048]{};
+    DWORD n = GetEnvironmentVariableW(name, buf, 2048);
+    if (n == 0 || n >= 2048) return {};
+    return std::wstring(buf, n);
+}
+
+int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::printf("=== SkyrimFastStart Unit Test ===\n");
+
+    // 1. Test wildcard matcher
+    assert(sfs::WinWildcardMatch(L"*", L"abc.hkx"));
+    assert(sfs::WinWildcardMatch(L"*.*", L"noextension"));
+    assert(sfs::WinWildcardMatch(L"*.hkx", L"idle.hkx"));
+    assert(!sfs::WinWildcardMatch(L"*.hkx", L"idle.nif"));
+    assert(sfs::WinWildcardMatch(L"test_?.json", L"test_1.json"));
+    assert(!sfs::WinWildcardMatch(L"test_?.json", L"test_12.json"));
+    std::printf("[PASS] Wildcard matcher\n");
+
+    // 2. Setup temporary sandbox under %TEMP%
+    wchar_t tmpBuf[MAX_PATH]{};
+    DWORD tn = GetTempPathW(MAX_PATH, tmpBuf);
+    assert(tn > 0 && tn < MAX_PATH);
+    const std::wstring sandbox = std::wstring(tmpBuf) + L"SkyrimFastStart_Test_" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring gameDir = sandbox + L"\\Game\\";
+    const std::wstring cacheDir = sandbox + L"\\Cache";
+    std::error_code ec;
+    std::filesystem::remove_all(sandbox, ec);
+
+    sfs::EnsureDirectoryTree(gameDir + L"Data\\meshes\\actors\\character\\animations");
+    sfs::EnsureDirectoryTree(gameDir + L"Data\\textures\\test");
+    sfs::EnsureDirectoryTree(cacheDir);
+
+    CreateTextFile(gameDir + L"Data\\meshes\\actors\\character\\animations\\idle.hkx", "hkx1");
+    CreateTextFile(gameDir + L"Data\\meshes\\actors\\character\\animations\\walk.hkx", "hkx2");
+    CreateTextFile(gameDir + L"Data\\meshes\\actors\\character\\animations\\config.json", "{}");
+    CreateTextFile(gameDir + L"Data\\textures\\test\\diffuse.dds", "dds");
+
+    sfs::g_gameDir      = gameDir;
+    sfs::g_dataDirLower = sfs::ToLowerNormalizePath((gameDir + L"Data\\").c_str());
+    sfs::g_cacheDir     = cacheDir;
+    sfs::g_cfg.logLevel = 1;
+    sfs::g_logPath      = sandbox + L"\\test.log";
+
+    assert(MH_Initialize() == MH_OK);
+
+    const sfs::Hash128 fp{ 0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL };
+
+    // Phase 1: Record Mode via ANSI FindFirstFileA
+    assert(sfs::InitDirCache(fp, false));
+    auto st0 = sfs::GetDirCacheStats();
+    assert(!st0.loadedFromDisk);
+
+    std::string meshesRootA = sfs::WideToUtf8(gameDir + L"Data\\meshes\\*");
+    std::string animDirA    = sfs::WideToUtf8(gameDir + L"Data\\meshes\\actors\\character\\animations\\*");
+    auto r1 = EnumDirA(meshesRootA);
+    auto r2 = EnumDirA(animDirA);
+    assert(r1.size() >= 3);
+    assert(r2.size() >= 5);
+
+    auto stAfterRec = sfs::GetDirCacheStats();
+    assert(stAfterRec.cachedDirCount >= 2);
+    std::printf("[PASS] Passive record via FindFirstFileA (dirs=%u, entries=%u)\n",
+                stAfterRec.cachedDirCount, stAfterRec.cachedEntryCount);
+
+    // Same-session OAR-style FindFirstFileExW query hits RAM cache
+    auto r3 = EnumDirW(gameDir + L"Data\\meshes\\actors\\character\\animations\\*.hkx");
+    assert(r3.size() == 2);
+    assert(sfs::GetDirCacheStats().findHits >= 1);
+    std::printf("[PASS] Same-session FindFirstFileExW hit\n");
+
+    // GetFileAttributesW/A positive & negative hits
+    DWORD a1 = GetFileAttributesW((gameDir + L"Data\\meshes\\actors\\character\\animations\\idle.hkx").c_str());
+    assert(a1 != INVALID_FILE_ATTRIBUTES && !(a1 & FILE_ATTRIBUTE_DIRECTORY));
+    DWORD a2 = GetFileAttributesW((gameDir + L"Data\\meshes\\actors\\character\\animations\\does_not_exist.hkx").c_str());
+    assert(a2 == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND);
+    DWORD a3 = GetFileAttributesA(sfs::WideToUtf8(gameDir + L"Data\\meshes\\actors\\character\\animations\\walk.hkx").c_str());
+    assert(a3 != INVALID_FILE_ATTRIBUTES);
+    assert(sfs::GetDirCacheStats().attrHits >= 3);
+    std::printf("[PASS] GetFileAttributes W/A hits & negative hits\n");
+
+    assert(sfs::FlushDirCacheToDisk());
+    sfs::DeactivateDirCache();
+
+    // Phase 2: Replay Mode from disk snapshot
+    assert(sfs::InitDirCache(fp, false));
+    auto stReplay0 = sfs::GetDirCacheStats();
+    assert(stReplay0.loadedFromDisk && stReplay0.cachedDirCount >= 2);
+
+    const auto hitsBeforeA = sfs::GetDirCacheStats().findHits;
+    auto rReplayA = EnumDirA(animDirA);
+    assert(rReplayA.size() == r2.size());
+    assert(sfs::GetDirCacheStats().findHits == hitsBeforeA + 1);
+    std::printf("[PASS] Snapshot replay via FindFirstFileA\n");
+
+    wchar_t oldCwd[MAX_PATH]{};
+    GetCurrentDirectoryW(MAX_PATH, oldCwd);
+    SetCurrentDirectoryW(gameDir.c_str());
+    auto rRel = EnumDirW(L"data\\meshes\\actors\\character\\animations\\*.json");
+    SetCurrentDirectoryW(oldCwd);
+    assert(rRel.size() == 1);
+    std::printf("[PASS] Relative path replay\n");
+
+    const auto hitsBeforeNeg = sfs::GetDirCacheStats().findHits;
+    auto rNeg = EnumDirW(gameDir + L"Data\\meshes\\nonexistent_sub\\*");
+    assert(rNeg.empty());
+    assert(sfs::GetDirCacheStats().findHits == hitsBeforeNeg + 1);
+    std::printf("[PASS] Negative directory lookup hit\n");
+
+    sfs::DeactivateDirCache();
+
+    // Phase 3: Shader Compiler Disk Cache (D3DCompileFromFile)
+    const sfs::Hash128 shdFp{ 0xAA55AA55AA55AA55ULL, 0x123456789ABCDEF0ULL };
+    assert(sfs::InitShaderCache(shdFp, true));
+
+    const char* hlsl =
+        "RWTexture2D<float4> OutTex : register(u0);\n"
+        "[numthreads(8,8,1)]\n"
+        "void main(uint3 id : SV_DispatchThreadID) {\n"
+        "    OutTex[id.xy] = float4(1.0, 0.5, 0.25, 1.0);\n"
+        "}\n";
+
+    std::wstring hlslPath = sandbox + L"\\test_cs.hlsl";
+    CreateTextFile(hlslPath, hlsl);
+
+    ID3DBlob* b1 = nullptr;
+    ID3DBlob* b2 = nullptr;
+    ID3DBlob* err = nullptr;
+    assert(SUCCEEDED(D3DCompileFromFile(hlslPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
+                                        "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b1, &err)) && b1);
+    if (err) { err->Release(); err = nullptr; }
+    assert(SUCCEEDED(D3DCompileFromFile(hlslPath.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
+                                        "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b2, &err)) && b2);
+    if (err) { err->Release(); err = nullptr; }
+    assert(b1->GetBufferSize() == b2->GetBufferSize());
+    assert(std::memcmp(b1->GetBufferPointer(), b2->GetBufferPointer(), b1->GetBufferSize()) == 0);
+    b1->Release();
+    b2->Release();
+    auto shSt = sfs::GetShaderCacheStats();
+    assert(shSt.misses >= 1 && shSt.hits >= 1);
+    std::printf("[PASS] ShaderCache D3DCompileFromFile (hits=%llu, misses=%llu, saved=%llu B)\n",
+                static_cast<unsigned long long>(shSt.hits),
+                static_cast<unsigned long long>(shSt.misses),
+                static_cast<unsigned long long>(shSt.savedBytes));
+
+    // Phase 3b: Automatic vanilla.card bootstrap
+    {
+        const std::wstring bootSandbox = sandbox + L"\\Bootstrap";
+        const std::wstring bootModDir  = bootSandbox + L"\\ModA";
+        const std::wstring bootCache   = bootSandbox + L"\\Cache";
+        sfs::EnsureDirectoryTree(bootModDir + L"\\meshes");
+        sfs::EnsureDirectoryTree(bootCache);
+        CreateTextFile(bootModDir + L"\\meshes\\ModFile.nif", "nif");
+
+        sfs::g_cacheDir = bootCache;
+
+        sfs::FingerprintResult bfp{};
+        bfp.valid = true;
+        bfp.detectedMo2Root = bootSandbox;
+        bfp.layers.push_back(sfs::ModLayerInfo{ L"vanilla", bootSandbox + L"\\GameData", { 0x1111ULL, 0x2222ULL }, true, false });
+        bfp.layers.push_back(sfs::ModLayerInfo{ L"mod:ModA", bootModDir, { 0x3333ULL, 0x4444ULL }, false, false });
+
+        sfs::DirTable recorded;
+        sfs::CachedDir cdScripts;
+        sfs::CachedEntry ve{};
+        ve.name = L"VanillaFile.pex";
+        ve.nameLower = L"vanillafile.pex";
+        cdScripts.entries.push_back(ve);
+        cdScripts.indexByLower.emplace(ve.nameLower, 0u);
+        recorded.dirs.emplace(L"scripts", std::move(cdScripts));
+
+        sfs::CachedDir cdMeshes;
+        sfs::CachedEntry me{};
+        me.name = L"ModFile.nif";
+        me.nameLower = L"modfile.nif";
+        cdMeshes.entries.push_back(me);
+        cdMeshes.indexByLower.emplace(me.nameLower, 0u);
+        recorded.dirs.emplace(L"meshes", std::move(cdMeshes));
+
+        assert(sfs::BootstrapVanillaCardFromRecordedTable(bfp, recorded));
+
+        sfs::IncrementalBuildStats bst{};
+        std::shared_ptr<const sfs::DirTable> btbl;
+        assert(sfs::BuildMergedDirTableIncremental(bfp, false, btbl, bst));
+        assert(btbl->dirs.count(L"scripts") && btbl->dirs.at(L"scripts").indexByLower.count(L"vanillafile.pex"));
+        assert(btbl->dirs.count(L"meshes") && btbl->dirs.at(L"meshes").indexByLower.count(L"modfile.nif"));
+
+        bfp.layers.pop_back();
+        sfs::IncrementalBuildStats bst2{};
+        std::shared_ptr<const sfs::DirTable> btbl2;
+        assert(sfs::BuildMergedDirTableIncremental(bfp, false, btbl2, bst2));
+        assert(btbl2->dirs.count(L"scripts") && btbl2->dirs.at(L"scripts").indexByLower.count(L"vanillafile.pex"));
+        assert(btbl2->dirs.count(L"meshes") == 0);
+        std::printf("[PASS] Auto-Bootstrap vanilla.card isolation\n");
+    }
+
+    // Phase 4 (optional): Benchmark against a real MO2 setup when env vars are provided
+    const std::wstring envMo2  = GetEnvW(L"SFS_TEST_MO2_ROOT");
+    const std::wstring envGame = GetEnvW(L"SFS_TEST_GAME_DIR");
+    if (!envMo2.empty() && !envGame.empty()) {
+        sfs::g_gameDir     = envGame;
+        if (sfs::g_gameDir.back() != L'\\' && sfs::g_gameDir.back() != L'/') sfs::g_gameDir.push_back(L'\\');
+        sfs::g_cfg.mo2Root = envMo2;
+        sfs::g_cacheDir    = sandbox + L"\\BenchCache";
+        sfs::EnsureDirectoryTree(sfs::g_cacheDir);
+
+        auto fpReal = sfs::ComputeEnvironmentFingerprints();
+        assert(fpReal.valid);
+        std::printf("[PASS] Real MO2 Fingerprint: %llu ms | enabledMods=%u | layers=%zu | shaderFiles=%u\n",
+                    static_cast<unsigned long long>(fpReal.elapsedMs),
+                    static_cast<unsigned>(fpReal.enabledModsChecked),
+                    fpReal.layers.size(),
+                    static_cast<unsigned>(fpReal.shaderFilesHashed));
+
+        sfs::IncrementalBuildStats stCold{};
+        std::shared_ptr<const sfs::DirTable> tblCold;
+        assert(sfs::BuildMergedDirTableIncremental(fpReal, true, tblCold, stCold));
+        std::printf("[PASS] Cold Build: layers=%u | rebuilt=%u | dirs=%u | entries=%u | scanLoad=%llu ms | merge=%llu ms\n",
+                    stCold.totalLayers, stCold.cardsRebuilt, stCold.mergedDirs, stCold.mergedEntries,
+                    static_cast<unsigned long long>(stCold.scanLoadMs),
+                    static_cast<unsigned long long>(stCold.mergeMs));
+        tblCold.reset();
+
+        if (fpReal.layers.size() > 2) {
+            auto fpReorder = fpReal;
+            std::swap(fpReorder.layers[1], fpReorder.layers[fpReorder.layers.size() - 1]);
+            sfs::IncrementalBuildStats stReorder{};
+            std::shared_ptr<const sfs::DirTable> tblReorder;
+            assert(sfs::BuildMergedDirTableIncremental(fpReorder, false, tblReorder, stReorder));
+            assert(stReorder.cardsRebuilt == 0 && stReorder.cardsReused == stReorder.totalLayers);
+            std::printf("[PASS] Reorder Test: reused=%u | rebuilt=%u | scanLoad=%llu ms | merge=%llu ms\n",
+                        stReorder.cardsReused, stReorder.cardsRebuilt,
+                        static_cast<unsigned long long>(stReorder.scanLoadMs),
+                        static_cast<unsigned long long>(stReorder.mergeMs));
+            tblReorder.reset();
+
+            auto fpSingle = fpReal;
+            fpSingle.layers[1].layerFp.lo ^= 1ULL;
+            sfs::IncrementalBuildStats stSingle{};
+            std::shared_ptr<const sfs::DirTable> tblSingle;
+            assert(sfs::BuildMergedDirTableIncremental(fpSingle, false, tblSingle, stSingle));
+            assert(stSingle.cardsRebuilt == 1 && stSingle.cardsReused == stSingle.totalLayers - 1);
+            std::printf("[PASS] Single-Mod Update Test: reused=%u | rebuilt=%u | scanLoad=%llu ms | merge=%llu ms\n",
+                        stSingle.cardsReused, stSingle.cardsRebuilt,
+                        static_cast<unsigned long long>(stSingle.scanLoadMs),
+                        static_cast<unsigned long long>(stSingle.mergeMs));
+        }
+    } else {
+        std::printf("[SKIP] Optional real MO2 benchmark (set SFS_TEST_MO2_ROOT and SFS_TEST_GAME_DIR to run)\n");
+    }
+
+    std::filesystem::remove_all(sandbox, ec);
+    std::printf("=== ALL TESTS PASSED! ===\n");
+    return 0;
+}

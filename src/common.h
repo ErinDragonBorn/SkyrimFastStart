@@ -1,0 +1,231 @@
+#pragma once
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#include <ShlObj.h>
+
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace sfs {
+
+struct Config {
+    bool         enableDirCache{ true };
+    bool         enableShaderCache{ true };
+    bool         forceRebuild{ false };
+    bool         disableDirCacheAtDataLoaded{ true };
+    std::wstring cacheDir;  // Empty -> %LOCALAPPDATA%\SkyrimFastStart
+    std::wstring mo2Root;   // Empty -> auto-detected from DLL final path
+    int          logLevel{ 1 }; // 0=Off, 1=Info, 2=Verbose
+};
+
+inline Config       g_cfg{};
+inline std::wstring g_gameDir;        // e.g. F:\SteamLibrary\...\Skyrim Special Edition\ (with trailing \)
+inline std::wstring g_dataDirLower;   // e.g. f:\steamlibrary\...\skyrim special edition\data\ (with trailing \)
+inline std::wstring g_cacheDir;       // resolved directory for DirCache & ShaderCache (no trailing \)
+inline std::wstring g_logPath;
+inline std::mutex   g_logMutex;
+inline std::uint64_t g_startTickMs{ 0 };
+inline HMODULE      g_selfModule{ nullptr };
+
+inline std::uint64_t NowMs() noexcept {
+    return GetTickCount64();
+}
+
+inline std::wstring Utf8ToWide(const std::string& s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+
+inline std::string WideToUtf8(const std::wstring& s) {
+    if (s.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<std::size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+inline wchar_t FastLowerW(wchar_t c) noexcept {
+    if (c >= L'A' && c <= L'Z') return static_cast<wchar_t>(c + 32);
+    if (c < 128) return c;
+    return static_cast<wchar_t>(reinterpret_cast<std::uintptr_t>(CharLowerW(reinterpret_cast<LPWSTR>(static_cast<std::uintptr_t>(c)))));
+}
+
+inline std::wstring ToLowerNormalizePath(const wchar_t* raw) {
+    if (!raw || !*raw) return {};
+    std::wstring s(raw);
+    // Strip \\?\ or \??\ prefix
+    if (s.size() >= 4 &&
+        ((s[0] == L'\\' && s[1] == L'\\' && s[2] == L'?' && s[3] == L'\\') ||
+         (s[0] == L'\\' && s[1] == L'?' && s[2] == L'?' && s[3] == L'\\'))) {
+        s.erase(0, 4);
+    }
+    std::wstring out;
+    out.reserve(s.size());
+    bool prevSlash = false;
+    for (wchar_t c : s) {
+        if (c == L'/') c = L'\\';
+        if (c == L'\\') {
+            if (prevSlash && !out.empty()) continue;
+            prevSlash = true;
+            out.push_back(L'\\');
+        } else {
+            prevSlash = false;
+            out.push_back(FastLowerW(c));
+        }
+    }
+    return out;
+}
+
+inline bool EnsureDirectoryTree(const std::wstring& dirPath) {
+    if (dirPath.empty()) return false;
+    DWORD attr = GetFileAttributesW(dirPath.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        return true;
+    }
+    std::wstring cur;
+    cur.reserve(dirPath.size());
+    for (std::size_t i = 0; i < dirPath.size(); ++i) {
+        wchar_t c = dirPath[i];
+        cur.push_back(c);
+        if ((c == L'\\' || c == L'/') && cur.size() > 3) {
+            CreateDirectoryW(cur.c_str(), nullptr);
+        }
+    }
+    CreateDirectoryW(dirPath.c_str(), nullptr);
+    attr = GetFileAttributesW(dirPath.c_str());
+    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+inline void InitLogger() {
+    g_startTickMs = NowMs();
+    PWSTR docsPath = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docsPath)) && docsPath) {
+        std::wstring skseLogs = std::wstring(docsPath) + L"\\My Games\\Skyrim Special Edition\\SKSE";
+        CoTaskMemFree(docsPath);
+        EnsureDirectoryTree(skseLogs);
+        g_logPath = skseLogs + L"\\SkyrimFastStart.log";
+    } else if (!g_cacheDir.empty()) {
+        g_logPath = g_cacheDir + L"\\SkyrimFastStart.log";
+    }
+
+    if (!g_logPath.empty()) {
+        FILE* f = _wfopen(g_logPath.c_str(), L"wb");
+        if (f) {
+            const unsigned char bom[3] = { 0xEF, 0xBB, 0xBF };
+            std::fwrite(bom, 1, 3, f);
+            std::fclose(f);
+        }
+    }
+}
+
+inline void LogMsg(int level, const char* fmt, ...) {
+    if (g_cfg.logLevel < level || g_logPath.empty()) return;
+    std::lock_guard<std::mutex> lk(g_logMutex);
+    FILE* f = _wfopen(g_logPath.c_str(), L"ab");
+    if (!f) return;
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    const std::uint64_t elapsed = NowMs() - g_startTickMs;
+    std::fprintf(f, "[%02u:%02u:%02u.%03u] [%6.2fs] ",
+                 st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+                 static_cast<double>(elapsed) / 1000.0);
+
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(f, fmt, ap);
+    va_end(ap);
+    std::fputc('\n', f);
+    std::fclose(f);
+}
+
+#define SFS_LOG(fmt, ...)   ::sfs::LogMsg(1, fmt, ##__VA_ARGS__)
+#define SFS_LOGV(fmt, ...)  ::sfs::LogMsg(2, fmt, ##__VA_ARGS__)
+
+inline std::wstring ResolveDefaultCacheDir() {
+    PWSTR localApp = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localApp)) && localApp) {
+        std::wstring out = std::wstring(localApp) + L"\\SkyrimFastStart";
+        CoTaskMemFree(localApp);
+        return out;
+    }
+    return g_gameDir + L"SkyrimFastStartCache";
+}
+
+inline void LoadConfigFromIni(const std::wstring& iniPath) {
+    auto readBool = [&](const wchar_t* sec, const wchar_t* key, bool def) -> bool {
+        return GetPrivateProfileIntW(sec, key, def ? 1 : 0, iniPath.c_str()) != 0;
+    };
+    auto readStr = [&](const wchar_t* sec, const wchar_t* key) -> std::wstring {
+        wchar_t buf[1024]{};
+        DWORD n = GetPrivateProfileStringW(sec, key, L"", buf, 1024, iniPath.c_str());
+        std::wstring s(buf, n);
+        while (!s.empty() && (s.back() == L' ' || s.back() == L'\t' || s.back() == L'\\' || s.back() == L'/')) {
+            s.pop_back();
+        }
+        return s;
+    };
+
+    g_cfg.enableDirCache              = readBool(L"General", L"EnableDirCache", true);
+    g_cfg.enableShaderCache           = readBool(L"General", L"EnableShaderCache", true);
+    g_cfg.forceRebuild                = readBool(L"General", L"ForceRebuild", false);
+    g_cfg.disableDirCacheAtDataLoaded = readBool(L"General", L"DisableDirCacheAtDataLoaded", true);
+    g_cfg.logLevel                    = static_cast<int>(GetPrivateProfileIntW(L"General", L"LogLevel", 1, iniPath.c_str()));
+    g_cfg.cacheDir                    = readStr(L"Paths", L"CacheDir");
+    g_cfg.mo2Root                     = readStr(L"Paths", L"MO2Root");
+
+    if (g_cfg.cacheDir.empty()) {
+        g_cacheDir = ResolveDefaultCacheDir();
+    } else {
+        g_cacheDir = g_cfg.cacheDir;
+    }
+    EnsureDirectoryTree(g_cacheDir);
+}
+
+inline void InitPaths(HMODULE selfMod) {
+    g_selfModule = selfMod;
+    wchar_t exeBuf[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+    std::wstring exePath(exeBuf, n);
+    auto slash = exePath.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) {
+        g_gameDir = exePath.substr(0, slash + 1);
+    }
+    g_dataDirLower = ToLowerNormalizePath((g_gameDir + L"Data\\").c_str());
+
+    // Look for SkyrimFastStart.ini next to our DLL
+    std::wstring iniPath;
+    if (selfMod) {
+        wchar_t dllBuf[MAX_PATH]{};
+        DWORD dn = GetModuleFileNameW(selfMod, dllBuf, MAX_PATH);
+        std::wstring dllPath(dllBuf, dn);
+        auto dot = dllPath.find_last_of(L'.');
+        if (dot != std::wstring::npos) {
+            iniPath = dllPath.substr(0, dot) + L".ini";
+        }
+    }
+    if (iniPath.empty()) {
+        iniPath = g_gameDir + L"Data\\SKSE\\Plugins\\SkyrimFastStart.ini";
+    }
+    LoadConfigFromIni(iniPath);
+    InitLogger();
+}
+
+} // namespace sfs

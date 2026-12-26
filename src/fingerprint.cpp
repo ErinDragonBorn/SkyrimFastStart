@@ -1,0 +1,492 @@
+#include "fingerprint.h"
+#include "common.h"
+#include "dir_table.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <vector>
+
+namespace sfs {
+
+namespace {
+
+std::wstring TrimTrailingSlashes(std::wstring s) {
+    while (!s.empty() && (s.back() == L'\\' || s.back() == L'/' || s.back() == L' ' || s.back() == L'\t')) {
+        s.pop_back();
+    }
+    return s;
+}
+
+std::wstring NormalizeDirPath(std::wstring s) {
+    for (wchar_t& c : s) {
+        if (c == L'/') c = L'\\';
+    }
+    // Collapse duplicate backslashes except leading \\?
+    std::wstring out;
+    out.reserve(s.size());
+    bool prevSlash = false;
+    for (wchar_t c : s) {
+        if (c == L'\\') {
+            if (prevSlash && !out.empty()) continue;
+            prevSlash = true;
+            out.push_back(L'\\');
+        } else {
+            prevSlash = false;
+            out.push_back(c);
+        }
+    }
+    return TrimTrailingSlashes(std::move(out));
+}
+
+// Decodes Qt @ByteArray(...) escape sequences such as \xe6\x95\xb4\xe5\x90\x88 (UTF-8)
+// and standard double-backslash escaping inside ModOrganizer.ini.
+std::wstring DecodeQtIniValue(std::string val) {
+    const std::string prefix = "@ByteArray(";
+    if (val.rfind(prefix, 0) == 0 && !val.empty() && val.back() == ')') {
+        val = val.substr(prefix.size(), val.size() - prefix.size() - 1);
+    }
+    std::string bytes;
+    bytes.reserve(val.size());
+    for (std::size_t i = 0; i < val.size(); ++i) {
+        if (val[i] == '\\' && i + 1 < val.size()) {
+            if (val[i + 1] == 'x' && i + 3 < val.size()) {
+                auto hexVal = [](char c) -> int {
+                    if (c >= '0' && c <= '9') return c - '0';
+                    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                    return -1;
+                };
+                int hi = hexVal(val[i + 2]);
+                int lo = hexVal(val[i + 3]);
+                if (hi >= 0 && lo >= 0) {
+                    bytes.push_back(static_cast<char>((hi << 4) | lo));
+                    i += 3;
+                    continue;
+                }
+            } else if (val[i + 1] == '\\') {
+                bytes.push_back('\\');
+                ++i;
+                continue;
+            }
+        }
+        bytes.push_back(val[i]);
+    }
+    return Utf8ToWide(bytes);
+}
+
+std::wstring ExpandBaseDirToken(std::wstring val, const std::wstring& baseDir) {
+    const std::wstring token = L"%BASE_DIR%";
+    std::size_t pos = 0;
+    while ((pos = val.find(token, pos)) != std::wstring::npos) {
+        val.replace(pos, token.size(), baseDir);
+        pos += baseDir.size();
+    }
+    return NormalizeDirPath(std::move(val));
+}
+
+struct Mo2IniInfo {
+    std::wstring iniPath;
+    std::wstring rootDir;
+    std::wstring baseDir;
+    std::wstring modsDir;
+    std::wstring overwriteDir;
+    std::wstring profilesDir;
+    std::wstring selectedProfile;
+};
+
+bool ParseMo2IniSettings(const std::wstring& iniPath, Mo2IniInfo& out) {
+    std::ifstream ifs(iniPath, std::ios::binary);
+    if (!ifs) return false;
+
+    out = Mo2IniInfo{};
+    out.iniPath = iniPath;
+    auto slash = iniPath.find_last_of(L"\\/");
+    out.rootDir = (slash != std::wstring::npos) ? iniPath.substr(0, slash) : L"";
+
+    std::string rawBaseDir;
+    std::string rawModsDir;
+    std::string rawOverwriteDir;
+    std::string rawProfilesDir;
+    std::string rawProfile;
+
+    std::string section;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line.front() == '[' && line.back() == ']') {
+            section = line.substr(1, line.size() - 2);
+            continue;
+        }
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        std::string val = line.substr(eq + 1);
+
+        // selected_profile lives in [General] in MO2; directory overrides live in [Settings]
+        if (section == "General" && key == "selected_profile") {
+            rawProfile = val;
+        } else if (section == "Settings") {
+            if (key == "base_directory")           rawBaseDir = val;
+            else if (key == "mod_directory")       rawModsDir = val;
+            else if (key == "overwrite_directory") rawOverwriteDir = val;
+            else if (key == "profiles_directory")  rawProfilesDir = val;
+        } else if (key == "selected_profile" && rawProfile.empty()) {
+            rawProfile = val;
+        }
+    }
+
+    out.baseDir = rawBaseDir.empty()
+        ? out.rootDir
+        : NormalizeDirPath(DecodeQtIniValue(rawBaseDir));
+    if (out.baseDir.empty()) {
+        out.baseDir = out.rootDir;
+    }
+
+    out.modsDir = rawModsDir.empty()
+        ? (out.baseDir + L"\\mods")
+        : ExpandBaseDirToken(DecodeQtIniValue(rawModsDir), out.baseDir);
+
+    out.overwriteDir = rawOverwriteDir.empty()
+        ? (out.baseDir + L"\\overwrite")
+        : ExpandBaseDirToken(DecodeQtIniValue(rawOverwriteDir), out.baseDir);
+
+    out.profilesDir = rawProfilesDir.empty()
+        ? (out.baseDir + L"\\profiles")
+        : ExpandBaseDirToken(DecodeQtIniValue(rawProfilesDir), out.baseDir);
+
+    out.selectedProfile = DecodeQtIniValue(rawProfile);
+    return true;
+}
+
+std::wstring GetSelfModuleRealPath() {
+    if (!g_selfModule) return {};
+
+    wchar_t dllPath[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(g_selfModule, dllPath, MAX_PATH);
+    if (n == 0) return {};
+
+    HANDLE h = CreateFileW(dllPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+
+    wchar_t finalBuf[1024]{};
+    DWORD fn = GetFinalPathNameByHandleW(h, finalBuf, 1024, FILE_NAME_NORMALIZED);
+    CloseHandle(h);
+    if (fn == 0 || fn >= 1024) return {};
+
+    std::wstring realPath(finalBuf, fn);
+    if (realPath.rfind(L"\\\\?\\", 0) == 0) {
+        realPath.erase(0, 4);
+    }
+    return realPath;
+}
+
+bool IsPathUnderPrefix(const std::wstring& path, const std::wstring& dirPrefix) {
+    if (path.empty() || dirPrefix.empty()) return false;
+    std::wstring lp = ToLowerNormalizePath(path.c_str());
+    std::wstring ld = ToLowerNormalizePath(dirPrefix.c_str());
+    if (!ld.empty() && ld.back() != L'\\') ld.push_back(L'\\');
+    return lp.size() > ld.size() && lp.compare(0, ld.size(), ld) == 0;
+}
+
+// 3-tier MO2 instance discovery:
+// 1. Explicit MO2Root from SkyrimFastStart.ini
+// 2. Walk up from DLL's real path (portable MO2)
+// 3. Scan %LOCALAPPDATA%\ModOrganizer\*\ModOrganizer.ini (global MO2 instances)
+bool DetectMo2Instance(Mo2IniInfo& outInfo) {
+    if (!g_cfg.mo2Root.empty()) {
+        std::wstring ini = TrimTrailingSlashes(g_cfg.mo2Root) + L"\\ModOrganizer.ini";
+        if (ParseMo2IniSettings(ini, outInfo)) {
+            return true;
+        }
+    }
+
+    const std::wstring selfReal = GetSelfModuleRealPath();
+    if (!selfReal.empty()) {
+        // Tier 2: portable instance walk-up
+        std::wstring cur = selfReal;
+        for (int i = 0; i < 8; ++i) {
+            auto pos = cur.find_last_of(L"\\/");
+            if (pos == std::wstring::npos) break;
+            cur.resize(pos);
+            std::wstring candidate = cur + L"\\ModOrganizer.ini";
+            if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                if (ParseMo2IniSettings(candidate, outInfo)) {
+                    return true;
+                }
+            }
+        }
+
+        // Tier 3: global MO2 instances under %LOCALAPPDATA%\ModOrganizer\*
+        PWSTR localApp = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localApp)) && localApp) {
+            std::wstring moRoot = std::wstring(localApp) + L"\\ModOrganizer";
+            CoTaskMemFree(localApp);
+
+            std::wstring pat = moRoot + L"\\*";
+            WIN32_FIND_DATAW fd{};
+            HANDLE fh = FindFirstFileExW(pat.c_str(), FindExInfoBasic, &fd, FindExSearchLimitToDirectories, nullptr, 0);
+            if (fh != INVALID_HANDLE_VALUE) {
+                do {
+                    if (fd.cFileName[0] == L'.' &&
+                        (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
+                        continue;
+                    }
+                    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                    std::wstring ini = moRoot + L"\\" + fd.cFileName + L"\\ModOrganizer.ini";
+                    Mo2IniInfo cand{};
+                    if (ParseMo2IniSettings(ini, cand)) {
+                        if (IsPathUnderPrefix(selfReal, cand.modsDir) ||
+                            IsPathUnderPrefix(selfReal, cand.overwriteDir)) {
+                            outInfo = std::move(cand);
+                            FindClose(fh);
+                            return true;
+                        }
+                    }
+                } while (FindNextFileW(fh, &fd));
+                FindClose(fh);
+            }
+        }
+    }
+
+    return false;
+}
+
+bool HashFileStat(Hasher128& h, const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+        h.UpdateWStr(path);
+        h.UpdatePod(fad.dwFileAttributes);
+        h.UpdatePod(fad.ftLastWriteTime.dwLowDateTime);
+        h.UpdatePod(fad.ftLastWriteTime.dwHighDateTime);
+        h.UpdatePod(fad.nFileSizeLow);
+        h.UpdatePod(fad.nFileSizeHigh);
+        return true;
+    }
+    return false;
+}
+
+void HashDirRecursiveStats(Hasher128& h, const std::wstring& dir, int maxDepth, std::uint32_t& fileCount) {
+    if (maxDepth < 0) return;
+    std::wstring pat = dir + L"\\*";
+    WIN32_FIND_DATAW fd{};
+    HANDLE fh = FindFirstFileExW(pat.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+    if (fh == INVALID_HANDLE_VALUE) return;
+
+    struct Entry {
+        std::wstring name;
+        DWORD        attrs;
+        FILETIME     mtime;
+        DWORD        szLo;
+        DWORD        szHi;
+    };
+    std::vector<Entry> entries;
+    do {
+        if (fd.cFileName[0] == L'.' &&
+            (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
+            continue;
+        }
+        entries.push_back(Entry{ fd.cFileName, fd.dwFileAttributes, fd.ftLastWriteTime, fd.nFileSizeLow, fd.nFileSizeHigh });
+    } while (FindNextFileW(fh, &fd));
+    FindClose(fh);
+
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
+    });
+
+    for (const auto& e : entries) {
+        h.UpdateWStr(e.name);
+        h.UpdatePod(e.attrs);
+        h.UpdatePod(e.mtime.dwLowDateTime);
+        h.UpdatePod(e.mtime.dwHighDateTime);
+        h.UpdatePod(e.szLo);
+        h.UpdatePod(e.szHi);
+        if (e.attrs & FILE_ATTRIBUTE_DIRECTORY) {
+            HashDirRecursiveStats(h, dir + L"\\" + e.name, maxDepth - 1, fileCount);
+        } else {
+            ++fileCount;
+        }
+    }
+}
+
+bool ReadWholeFileBytes(const std::wstring& path, std::vector<std::uint8_t>& out) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > 64 * 1024 * 1024) {
+        CloseHandle(h);
+        return false;
+    }
+    out.resize(static_cast<std::size_t>(sz.QuadPart));
+    DWORD read = 0;
+    BOOL ok = (out.empty()) ? TRUE : ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &read, nullptr);
+    CloseHandle(h);
+    if (!ok || read != out.size()) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+Hash128 ComputeSingleModLayerFp(const std::wstring& modPath, bool recursiveAssets) {
+    Hasher128 h;
+    const std::uint32_t kLayerFpVer = 2;
+    h.UpdatePod(kLayerFpVer);
+    HashFileStat(h, modPath);
+    HashFileStat(h, modPath + L"\\meta.ini");
+    std::uint32_t dummyCount = 0;
+    for (const wchar_t* r : kAssetRoots) {
+        std::wstring sub = modPath + L"\\" + r;
+        if (HashFileStat(h, sub) && recursiveAssets) {
+            HashDirRecursiveStats(h, sub, 6, dummyCount);
+        }
+    }
+    return h.Final();
+}
+
+} // namespace
+
+FingerprintResult ComputeEnvironmentFingerprints() {
+    const std::uint64_t t0 = NowMs();
+    FingerprintResult res{};
+
+    Hasher128 dirH;
+    Hasher128 shdH;
+
+    const std::uint32_t kFingerprintVersion = 2;
+    dirH.UpdatePod(kFingerprintVersion);
+    shdH.UpdatePod(kFingerprintVersion);
+
+    // Layer 0: Vanilla <GameDir>\Data (lowest priority)
+    std::wstring vanillaData = g_gameDir + L"Data";
+    ModLayerInfo vanillaLayer{};
+    vanillaLayer.key       = L"vanilla";
+    vanillaLayer.path      = vanillaData;
+    vanillaLayer.isVanilla = true;
+    const bool underUsvfs = (GetModuleHandleW(L"usvfs_x64.dll") != nullptr);
+    {
+        Hasher128 vh;
+        vh.UpdatePod(kFingerprintVersion);
+        vh.UpdateWStr(ToLowerNormalizePath(vanillaData.c_str()));
+        if (!underUsvfs) {
+            for (const wchar_t* r : kAssetRoots) {
+                HashFileStat(vh, vanillaData + L"\\" + r);
+            }
+        }
+        vanillaLayer.layerFp = vh.Final();
+    }
+    res.layers.push_back(vanillaLayer);
+
+    Mo2IniInfo mo2{};
+    if (DetectMo2Instance(mo2)) {
+        res.detectedMo2Root      = mo2.rootDir;
+        res.detectedModsDir      = mo2.modsDir;
+        res.detectedOverwriteDir = mo2.overwriteDir;
+        res.detectedProfilesDir  = mo2.profilesDir;
+        res.detectedProfile      = mo2.selectedProfile;
+
+        if (!mo2.selectedProfile.empty()) {
+            std::wstring modlistPath = mo2.profilesDir + L"\\" + mo2.selectedProfile + L"\\modlist.txt";
+            std::vector<std::uint8_t> modlistBytes;
+            if (ReadWholeFileBytes(modlistPath, modlistBytes)) {
+                std::string text(reinterpret_cast<const char*>(modlistBytes.data()), modlistBytes.size());
+                if (text.size() >= 3 &&
+                    static_cast<unsigned char>(text[0]) == 0xEF &&
+                    static_cast<unsigned char>(text[1]) == 0xBB &&
+                    static_cast<unsigned char>(text[2]) == 0xBF) {
+                    text.erase(0, 3);
+                }
+
+                // MO2 convention: lower line number = bottom of UI = HIGHER overwrite priority.
+                // Reversing gives LOWEST priority -> HIGHEST priority.
+                std::vector<std::wstring> enabledTopDown;
+                std::istringstream iss(text);
+                std::string line;
+                while (std::getline(iss, line)) {
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    if (line.size() < 2 || line[0] != '+') continue;
+                    std::wstring modName = Utf8ToWide(line.substr(1));
+                    if (!modName.empty()) {
+                        enabledTopDown.push_back(std::move(modName));
+                    }
+                }
+
+                std::reverse(enabledTopDown.begin(), enabledTopDown.end());
+                res.layers.reserve(enabledTopDown.size() + 2);
+
+                for (const auto& modName : enabledTopDown) {
+                    std::wstring modPath = mo2.modsDir + L"\\" + modName;
+                    DWORD attr = GetFileAttributesW(modPath.c_str());
+                    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                        continue;
+                    }
+
+                    ModLayerInfo layer{};
+                    layer.key     = L"mod:" + modName;
+                    layer.path    = modPath;
+                    layer.layerFp = ComputeSingleModLayerFp(modPath, false);
+                    res.layers.push_back(std::move(layer));
+                    ++res.enabledModsChecked;
+
+                    // Decoupled ShaderCache fingerprint: ONLY hash mods that contain a Shaders\ folder!
+                    std::wstring modShaders = modPath + L"\\Shaders";
+                    DWORD shAttr = GetFileAttributesW(modShaders.c_str());
+                    if (shAttr != INVALID_FILE_ATTRIBUTES && (shAttr & FILE_ATTRIBUTE_DIRECTORY)) {
+                        shdH.UpdateWStr(modName);
+                        HashDirRecursiveStats(shdH, modShaders, 6, res.shaderFilesHashed);
+                    }
+                }
+            }
+        }
+
+        // Highest priority layer: MO2 overwrite
+        DWORD owAttr = GetFileAttributesW(mo2.overwriteDir.c_str());
+        if (owAttr != INVALID_FILE_ATTRIBUTES && (owAttr & FILE_ATTRIBUTE_DIRECTORY)) {
+            ModLayerInfo owLayer{};
+            owLayer.key         = L"overwrite";
+            owLayer.path        = mo2.overwriteDir;
+            owLayer.isOverwrite = true;
+            owLayer.layerFp     = ComputeSingleModLayerFp(mo2.overwriteDir, true);
+            res.layers.push_back(std::move(owLayer));
+
+            std::wstring owShaders = mo2.overwriteDir + L"\\Shaders";
+            DWORD owShAttr = GetFileAttributesW(owShaders.c_str());
+            if (owShAttr != INVALID_FILE_ATTRIBUTES && (owShAttr & FILE_ATTRIBUTE_DIRECTORY)) {
+                shdH.UpdateWStr(L"overwrite");
+                HashDirRecursiveStats(shdH, owShaders, 6, res.shaderFilesHashed);
+            }
+        }
+    } else {
+        // Non-MO2 fallback: hash game Data\Shaders directly
+        std::wstring gameShaders = g_gameDir + L"Data\\Shaders";
+        DWORD attr = GetFileAttributesW(gameShaders.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            HashDirRecursiveStats(shdH, gameShaders, 6, res.shaderFilesHashed);
+        }
+    }
+
+    // Ordered dirFingerprint captures additions, deletions, updates, AND reordering!
+    for (const auto& layer : res.layers) {
+        dirH.UpdateWStr(layer.key);
+        dirH.UpdatePod(layer.layerFp.hi);
+        dirH.UpdatePod(layer.layerFp.lo);
+    }
+
+    // Include d3dcompiler_47.dll in ShaderCache fingerprint
+    wchar_t sysDir[MAX_PATH]{};
+    if (GetSystemDirectoryW(sysDir, MAX_PATH) > 0) {
+        HashFileStat(shdH, std::wstring(sysDir) + L"\\d3dcompiler_47.dll");
+    }
+
+    res.dirFingerprint    = dirH.Final();
+    res.shaderFingerprint = shdH.Final();
+    res.valid             = true;
+    res.elapsedMs         = NowMs() - t0;
+    return res;
+}
+
+} // namespace sfs
