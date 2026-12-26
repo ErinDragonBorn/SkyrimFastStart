@@ -10,6 +10,7 @@ FILES = [
     (os.path.join(ROOT, "config", "SkyrimFastStart_preload.txt"), "SKSE/Plugins/SkyrimFastStart_preload.txt"),
     (os.path.join(ROOT, "config", "SkyrimFastStart.ini"), "SKSE/Plugins/SkyrimFastStart.ini"),
     (os.path.join(ROOT, "README.md"), "README.md"),
+    (os.path.join(ROOT, "README_zh.md"), "README_zh.md"),
     (os.path.join(ROOT, "LICENSE"), "LICENSE"),
 ]
 

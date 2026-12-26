@@ -1,4 +1,11 @@
+<div align="center">
+
 # SkyrimFastStart
+
+[![English](https://img.shields.io/badge/Language-English-00B4D8?style=flat-square)](README.md)
+[![简体中文](https://img.shields.io/badge/语言-简体中文-4A5568?style=flat-square)](README_zh.md)
+
+</div>
 
 A lightweight SKSE plugin that speeds up Skyrim SE/AE startup by building **an independent cache card for every single mod** — no BSA packing, no edits to your mods.
 
