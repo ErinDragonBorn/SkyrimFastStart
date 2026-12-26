@@ -1,5 +1,7 @@
 <div align="center">
 
+![SkyrimFastStart](assets/banner.jpg)
+
 # SkyrimFastStart
 
 [![English](https://img.shields.io/badge/Language-English-4A5568?style=flat-square)](README.md)
@@ -22,16 +24,15 @@
 
 ## 兼容与前置
 
-- **游戏版本：** 单一 DLL 通吃 **Skyrim SE 1.5.97 与 AE 1.6.x+**（无需 Address Library 地址库）。
-- **唯一硬前置：** **SKSE64**（已静态链接，无需额外安装 VC++ 运行库）。
-- **可选配合：** 装有 Engine Fixes Part 2（`d3dx9_42.dll` 预加载器）时可更早接管。
+- **兼容游戏版本：** **Skyrim SE 1.5.97 与 AE 1.6.x+**。
+- **前置：** **SKSE64**。
+- **可选：** Engine Fixes。
 - **管理器：** 自动识别 MO2 **便携版**、**全局版**（`%LOCALAPPDATA%\ModOrganizer\`）及自定义 `mod_directory` / `overwrite_directory` / `profiles_directory`；Vortex 或手动安装自动降级为单快照模式。
 
-## 安装
+## 安装&使用
 
 1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.0.zip`，作为普通 MOD 安装并启用。
-2. 启动两次游戏：第 1 次建立缓存，第 2 次起享受完整提速。
-3. *（可选）* 若此前装过 `hkyss OAR Scan Cache`，可取消勾选以免重复扫描。
+2. 启动两次游戏：第 1 次建立缓存，第 2 次启动后能更快加载启动速度。
 
 ## 配置说明
 

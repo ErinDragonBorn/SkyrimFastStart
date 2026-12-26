@@ -1,5 +1,7 @@
 <div align="center">
 
+![SkyrimFastStart](assets/banner.jpg)
+
 # SkyrimFastStart
 
 [![English](https://img.shields.io/badge/Language-English-00B4D8?style=flat-square)](README.md)
@@ -22,16 +24,15 @@ Instead of dumping your whole load order into one fragile cache, SkyrimFastStart
 
 ## Compatibility & Requirements
 
-- **Game Versions:** Single DLL for **Skyrim SE 1.5.97 & AE 1.6.x+** (no Address Library required).
-- **Hard Requirement:** **SKSE64** only (static CRT — no extra VC++ Redistributable needed).
-- **Optional:** Works even faster if Engine Fixes Part 2 (`d3dx9_42.dll` preloader) is installed.
+- **Supported Versions:** **Skyrim SE 1.5.97 & AE 1.6.x+**.
+- **Requirement:** **SKSE64**.
+- **Optional:** Engine Fixes.
 - **Mod Managers:** Auto-detects MO2 **portable**, **global** (`%LOCALAPPDATA%\ModOrganizer\`), and custom `mod_directory` / `overwrite_directory` / `profiles_directory` paths. Vortex / manual installs automatically fall back to a single snapshot cache.
 
-## Installation
+## Installation & Usage
 
-1. Download `SkyrimFastStart_v1.0.0.zip` from [Releases](../../releases) and install it as a regular mod in MO2 or Vortex.
-2. Launch Skyrim twice — launch #1 builds the cache, launch #2 gets the full speedup.
-3. *(Optional)* Disable `hkyss OAR Scan Cache` if you use it to avoid duplicate scanning.
+1. Download `SkyrimFastStart_v1.0.0.zip` from [Releases](../../releases) and install it as a regular mod.
+2. Launch Skyrim twice — launch #1 builds the cache, launch #2 starts up faster.
 
 ## Configuration
 
