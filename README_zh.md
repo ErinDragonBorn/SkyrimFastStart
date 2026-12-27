@@ -9,7 +9,7 @@
 
 </div>
 
-轻量级 SKSE 启动加速插件：**为每个 MOD 单独建立独立缓存卡片**，显著加快 Skyrim SE/AE 启动速度——无需打包 BSA，不修改任何现有 MOD。
+轻量级 SKSE 启动加速插件：**为每个 MOD 单独建立独立缓存卡片**，显著加快 Skyrim SE（1.5.97）、AE（1.6.x & 1.7.x）与 VR 启动速度——无需打包 BSA，不修改任何现有 MOD。
 
 ## 工作原理
 
@@ -24,10 +24,10 @@
 
 ## 兼容与前置
 
-- **兼容游戏版本：** **Skyrim SE 1.5.97 与 AE 1.6.x+**。
-- **前置：** **SKSE64**。
+- **兼容游戏版本：** **Skyrim SE（1.5.97）、AE（1.6.x & 1.7.x）与 VR**。
+- **前置：** **SKSE64**（VR 版为 **SKSEVR**）。
 - **可选：** Engine Fixes。
-- **管理器：** 自动识别 MO2 **便携版**、**全局版**（`%LOCALAPPDATA%\ModOrganizer\`）及自定义 `mod_directory` / `overwrite_directory` / `profiles_directory`；Vortex 或手动安装自动降级为单快照模式。
+- **管理器：** 自动识别 MO2 **便携版**、**全局版**（`%LOCALAPPDATA%\ModOrganizer\`）及自定义 `mod_directory` / `overwrite_directory` / `profiles_directory`（支持中文路径与文件名）；Vortex 或手动安装自动降级为单快照模式。
 
 ## 安装&使用
 

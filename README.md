@@ -9,7 +9,7 @@
 
 </div>
 
-A lightweight SKSE plugin that speeds up Skyrim SE/AE startup by building **an independent cache card for every single mod** — no BSA packing, no edits to your mods.
+A lightweight SKSE plugin that speeds up Skyrim SE (1.5.97), AE (1.6.x & 1.7.x), and VR startup by building **an independent cache card for every single mod** — no BSA packing, no edits to your mods.
 
 ## How It Works
 
@@ -24,10 +24,10 @@ Instead of dumping your whole load order into one fragile cache, SkyrimFastStart
 
 ## Compatibility & Requirements
 
-- **Supported Versions:** **Skyrim SE 1.5.97 & AE 1.6.x+**.
-- **Requirement:** **SKSE64**.
+- **Supported Versions:** **Skyrim SE (1.5.97), AE (1.6.x & 1.7.x), and VR**.
+- **Requirement:** **SKSE64** (or **SKSEVR** for Skyrim VR).
 - **Optional:** Engine Fixes.
-- **Mod Managers:** Auto-detects MO2 **portable**, **global** (`%LOCALAPPDATA%\ModOrganizer\`), and custom `mod_directory` / `overwrite_directory` / `profiles_directory` paths. Vortex / manual installs automatically fall back to a single snapshot cache.
+- **Mod Managers:** Auto-detects MO2 **portable**, **global** (`%LOCALAPPDATA%\ModOrganizer\`), and custom `mod_directory` / `overwrite_directory` / `profiles_directory` paths (supports Chinese / non-ASCII paths and filenames). Vortex / manual installs automatically fall back to a single snapshot cache.
 
 ## Installation & Usage
 
