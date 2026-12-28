@@ -9,9 +9,9 @@ FILES = [
     (os.path.join(ROOT, "build", "SkyrimFastStart.dll"), "SKSE/Plugins/SkyrimFastStart.dll"),
     (os.path.join(ROOT, "config", "SkyrimFastStart_preload.txt"), "SKSE/Plugins/SkyrimFastStart_preload.txt"),
     (os.path.join(ROOT, "config", "SkyrimFastStart.ini"), "SKSE/Plugins/SkyrimFastStart.ini"),
-    (os.path.join(ROOT, "README.md"), "README.md"),
-    (os.path.join(ROOT, "README_zh.md"), "README_zh.md"),
-    (os.path.join(ROOT, "LICENSE"), "LICENSE"),
+    (os.path.join(ROOT, "README.md"), "SkyrimFastStart_README.md"),
+    (os.path.join(ROOT, "README_zh.md"), "SkyrimFastStart_README_zh.md"),
+    (os.path.join(ROOT, "LICENSE"), "SkyrimFastStart_LICENSE.txt"),
 ]
 
 os.makedirs(os.path.dirname(OUT_ZIP), exist_ok=True)
