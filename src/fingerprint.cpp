@@ -40,12 +40,18 @@ std::wstring NormalizeDirPath(std::wstring s) {
     return TrimTrailingSlashes(std::move(out));
 }
 
-// Decodes Qt @ByteArray(...) escape sequences such as \xe6\x95\xb4\xe5\x90\x88 (UTF-8)
-// and standard double-backslash escaping inside ModOrganizer.ini.
+// Decodes Qt @ByteArray(...) escape sequences such as \xe6\x95\xb4\xe5\x90\x88 (UTF-8),
+// optional surrounding double quotes, \" and double-backslash escaping inside ModOrganizer.ini.
 std::wstring DecodeQtIniValue(std::string val) {
+    while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) val.erase(val.begin());
+    while (!val.empty() && (val.back() == ' ' || val.back() == '\t')) val.pop_back();
+
     const std::string prefix = "@ByteArray(";
     if (val.rfind(prefix, 0) == 0 && !val.empty() && val.back() == ')') {
         val = val.substr(prefix.size(), val.size() - prefix.size() - 1);
+    }
+    if (val.size() >= 2 && val.front() == '"' && val.back() == '"') {
+        val = val.substr(1, val.size() - 2);
     }
     std::string bytes;
     bytes.reserve(val.size());
@@ -67,6 +73,10 @@ std::wstring DecodeQtIniValue(std::string val) {
                 }
             } else if (val[i + 1] == '\\') {
                 bytes.push_back('\\');
+                ++i;
+                continue;
+            } else if (val[i + 1] == '"') {
+                bytes.push_back('"');
                 ++i;
                 continue;
             }
@@ -94,6 +104,7 @@ struct Mo2IniInfo {
     std::wstring overwriteDir;
     std::wstring profilesDir;
     std::wstring selectedProfile;
+    std::wstring gamePath;
 };
 
 bool ParseMo2IniSettings(const std::wstring& iniPath, Mo2IniInfo& out) {
@@ -110,6 +121,7 @@ bool ParseMo2IniSettings(const std::wstring& iniPath, Mo2IniInfo& out) {
     std::string rawOverwriteDir;
     std::string rawProfilesDir;
     std::string rawProfile;
+    std::string rawGamePath;
 
     std::string section;
     std::string line;
@@ -125,9 +137,11 @@ bool ParseMo2IniSettings(const std::wstring& iniPath, Mo2IniInfo& out) {
         std::string key = line.substr(0, eq);
         std::string val = line.substr(eq + 1);
 
-        // selected_profile lives in [General] in MO2; directory overrides live in [Settings]
+        // selected_profile and gamePath live in [General] in MO2; directory overrides live in [Settings]
         if (section == "General" && key == "selected_profile") {
             rawProfile = val;
+        } else if (section == "General" && key == "gamePath") {
+            rawGamePath = val;
         } else if (section == "Settings") {
             if (key == "base_directory")           rawBaseDir = val;
             else if (key == "mod_directory")       rawModsDir = val;
@@ -158,6 +172,9 @@ bool ParseMo2IniSettings(const std::wstring& iniPath, Mo2IniInfo& out) {
         : ExpandBaseDirToken(DecodeQtIniValue(rawProfilesDir), out.baseDir);
 
     out.selectedProfile = DecodeQtIniValue(rawProfile);
+    if (!rawGamePath.empty()) {
+        out.gamePath = NormalizeDirPath(DecodeQtIniValue(rawGamePath));
+    }
     return true;
 }
 
@@ -192,10 +209,18 @@ bool IsPathUnderPrefix(const std::wstring& path, const std::wstring& dirPrefix) 
     return lp.size() > ld.size() && lp.compare(0, ld.size(), ld) == 0;
 }
 
-// 3-tier MO2 instance discovery:
-// 1. Explicit MO2Root from SkyrimFastStart.ini
-// 2. Walk up from DLL's real path (portable MO2)
-// 3. Scan %LOCALAPPDATA%\ModOrganizer\*\ModOrganizer.ini (global MO2 instances)
+bool PathsEqualNormalized(const std::wstring& a, const std::wstring& b) {
+    if (a.empty() || b.empty()) return false;
+    std::wstring na = TrimTrailingSlashes(ToLowerNormalizePath(a.c_str()));
+    std::wstring nb = TrimTrailingSlashes(ToLowerNormalizePath(b.c_str()));
+    return !na.empty() && na == nb;
+}
+
+// 4-tier MO2 instance discovery:
+// 1.   Explicit MO2Root from SkyrimFastStart.ini
+// 2.   Walk up from DLL's real path (portable MO2)
+// 2.5. Locate ModOrganizer.ini relative to loaded usvfs_x64.dll (portable MO2 with split mods drive)
+// 3.   Scan %LOCALAPPDATA%\ModOrganizer\*\ModOrganizer.ini (global MO2 instances)
 bool DetectMo2Instance(Mo2IniInfo& outInfo) {
     if (!g_cfg.mo2Root.empty()) {
         std::wstring ini = TrimTrailingSlashes(g_cfg.mo2Root) + L"\\ModOrganizer.ini";
@@ -219,35 +244,71 @@ bool DetectMo2Instance(Mo2IniInfo& outInfo) {
                 }
             }
         }
+    }
 
-        // Tier 3: global MO2 instances under %LOCALAPPDATA%\ModOrganizer\*
-        PWSTR localApp = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localApp)) && localApp) {
-            std::wstring moRoot = std::wstring(localApp) + L"\\ModOrganizer";
-            CoTaskMemFree(localApp);
+    // Tier 2.5: locate ModOrganizer.ini next to loaded usvfs_x64.dll (or its parent directory)
+    if (HMODULE hUsvfs = GetModuleHandleW(L"usvfs_x64.dll")) {
+        wchar_t usvfsBuf[MAX_PATH]{};
+        DWORD un = GetModuleFileNameW(hUsvfs, usvfsBuf, MAX_PATH);
+        if (un > 0 && un < MAX_PATH) {
+            std::wstring cur(usvfsBuf, un);
+            for (int i = 0; i < 2; ++i) {
+                auto pos = cur.find_last_of(L"\\/");
+                if (pos == std::wstring::npos) break;
+                cur.resize(pos);
+                std::wstring candidate = cur + L"\\ModOrganizer.ini";
+                Mo2IniInfo cand{};
+                if (ParseMo2IniSettings(candidate, cand)) {
+                    const bool matchSelf = !selfReal.empty() &&
+                        (IsPathUnderPrefix(selfReal, cand.modsDir) || IsPathUnderPrefix(selfReal, cand.overwriteDir));
+                    const bool matchGame = PathsEqualNormalized(cand.gamePath, g_gameDir);
+                    if (matchSelf || matchGame) {
+                        outInfo = std::move(cand);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
 
-            std::wstring pat = moRoot + L"\\*";
-            WIN32_FIND_DATAW fd{};
-            HANDLE fh = FindFirstFileExW(pat.c_str(), FindExInfoBasic, &fd, FindExSearchLimitToDirectories, nullptr, 0);
-            if (fh != INVALID_HANDLE_VALUE) {
-                do {
-                    if (fd.cFileName[0] == L'.' &&
-                        (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
-                        continue;
+    // Tier 3: global MO2 instances under %LOCALAPPDATA%\ModOrganizer\*
+    PWSTR localApp = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localApp)) && localApp) {
+        std::wstring moRoot = std::wstring(localApp) + L"\\ModOrganizer";
+        CoTaskMemFree(localApp);
+
+        std::wstring pat = moRoot + L"\\*";
+        WIN32_FIND_DATAW fd{};
+        HANDLE fh = FindFirstFileExW(pat.c_str(), FindExInfoBasic, &fd, FindExSearchLimitToDirectories, nullptr, 0);
+        if (fh != INVALID_HANDLE_VALUE) {
+            Mo2IniInfo gameFallback{};
+            bool hasGameFallback = false;
+            do {
+                if (fd.cFileName[0] == L'.' &&
+                    (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0'))) {
+                    continue;
+                }
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                std::wstring ini = moRoot + L"\\" + fd.cFileName + L"\\ModOrganizer.ini";
+                Mo2IniInfo cand{};
+                if (ParseMo2IniSettings(ini, cand)) {
+                    if (!selfReal.empty() &&
+                        (IsPathUnderPrefix(selfReal, cand.modsDir) ||
+                         IsPathUnderPrefix(selfReal, cand.overwriteDir))) {
+                        outInfo = std::move(cand);
+                        FindClose(fh);
+                        return true;
                     }
-                    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-                    std::wstring ini = moRoot + L"\\" + fd.cFileName + L"\\ModOrganizer.ini";
-                    Mo2IniInfo cand{};
-                    if (ParseMo2IniSettings(ini, cand)) {
-                        if (IsPathUnderPrefix(selfReal, cand.modsDir) ||
-                            IsPathUnderPrefix(selfReal, cand.overwriteDir)) {
-                            outInfo = std::move(cand);
-                            FindClose(fh);
-                            return true;
-                        }
+                    if (!hasGameFallback && PathsEqualNormalized(cand.gamePath, g_gameDir)) {
+                        gameFallback = std::move(cand);
+                        hasGameFallback = true;
                     }
-                } while (FindNextFileW(fh, &fd));
-                FindClose(fh);
+                }
+            } while (FindNextFileW(fh, &fd));
+            FindClose(fh);
+            if (hasGameFallback) {
+                outInfo = std::move(gameFallback);
+                return true;
             }
         }
     }
@@ -368,6 +429,7 @@ FingerprintResult ComputeEnvironmentFingerprints() {
     vanillaLayer.path      = vanillaData;
     vanillaLayer.isVanilla = true;
     const bool underUsvfs = (GetModuleHandleW(L"usvfs_x64.dll") != nullptr);
+    res.underUsvfs = underUsvfs;
     {
         Hasher128 vh;
         vh.UpdatePod(kFingerprintVersion);
@@ -464,7 +526,34 @@ FingerprintResult ComputeEnvironmentFingerprints() {
             HashFileStat(shdH, mo2.overwriteDir + L"\\SKSE\\Plugins\\CommunityShaders\\SettingsUser.json");
         }
     } else {
-        // Non-MO2 fallback: hash game Data\Shaders directly
+        // Non-MO2 fallback (Vortex / manual installs)
+        if (!underUsvfs) {
+            HashFileStat(dirH, vanillaData + L"\\vortex.deployment.json");
+            HashFileStat(dirH, vanillaData + L"\\__folder_managed_by_vortex");
+
+            PWSTR localApp = nullptr;
+            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localApp)) && localApp) {
+                const wchar_t* gameSub = IsRunningSkyrimVR() ? L"\\Skyrim VR" : L"\\Skyrim Special Edition";
+                std::wstring pluginsDir = std::wstring(localApp) + gameSub;
+                CoTaskMemFree(localApp);
+                HashFileStat(dirH, pluginsDir + L"\\plugins.txt");
+                HashFileStat(dirH, pluginsDir + L"\\loadorder.txt");
+            }
+
+            std::uint32_t dummyFiles = 0;
+            for (const wchar_t* r : kAssetRoots) {
+                std::wstring sub = vanillaData + L"\\" + r;
+                if (HashFileStat(dirH, sub)) {
+                    if (_wcsicmp(r, L"interface") == 0) {
+                        HashDirRecursiveStats(dirH, sub, 4, dummyFiles);
+                    } else {
+                        HashDirRecursiveStats(dirH, sub, 1, dummyFiles);
+                    }
+                }
+            }
+        }
+
+        // Hash game Data\Shaders directly
         std::wstring gameShaders = g_gameDir + L"Data\\Shaders";
         DWORD attr = GetFileAttributesW(gameShaders.c_str());
         if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {

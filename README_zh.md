@@ -31,7 +31,7 @@
 
 ## 安装&使用
 
-1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.1.zip`，作为普通 MOD 安装并启用。
+1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.2.zip`，作为普通 MOD 安装并启用。
 2. 启动两次游戏：第 1 次建立缓存，第 2 次启动后能更快加载启动速度。
 
 ## 配置说明

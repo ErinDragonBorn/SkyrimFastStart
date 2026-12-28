@@ -1416,7 +1416,15 @@ bool InitDirCacheV2(const FingerprintResult& fp, bool forceRebuild, IncrementalB
         }
     }
 
-    // 2. Fallback: v1.0 passive record mode (non-MO2 or vanilla.card missing under USVFS)
+    // 2. Safety guard: if running under MO2 USVFS but ModOrganizer.ini wasn't found, do NOT fall back
+    //    to a blind single snapshot (switching profiles or UI mods could replay stale directory lists!).
+    if (fp.underUsvfs && fp.detectedMo2Root.empty()) {
+        SFS_LOG("[DirCache] WARN: MO2 detected (usvfs_x64.dll), but ModOrganizer.ini was not found.");
+        SFS_LOG("[DirCache] WARN: Skipping DirCache to prevent stale cache across profile/mod changes. Set MO2Root= in SkyrimFastStart.ini to enable.");
+        return false;
+    }
+
+    // 3. Fallback: v1.0 passive record mode (non-MO2 or vanilla.card missing under USVFS)
     SFS_LOG("[DirCache] Falling back to v1.0 passive RECORD MODE.");
     return InitDirCache(fp.dirFingerprint, forceRebuild);
 }

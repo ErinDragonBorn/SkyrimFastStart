@@ -31,7 +31,7 @@ Instead of dumping your whole load order into one fragile cache, SkyrimFastStart
 
 ## Installation & Usage
 
-1. Download `SkyrimFastStart_v1.0.1.zip` from [Releases](../../releases) and install it as a regular mod.
+1. Download `SkyrimFastStart_v1.0.2.zip` from [Releases](../../releases) and install it as a regular mod.
 2. Launch Skyrim twice — launch #1 builds the cache, launch #2 starts up faster.
 
 ## Configuration

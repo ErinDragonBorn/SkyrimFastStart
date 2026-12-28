@@ -85,6 +85,7 @@ int main() {
     CreateTextFile(gameDir + L"Data\\textures\\test\\diffuse.dds", "dds");
 
     sfs::g_gameDir      = gameDir;
+    sfs::g_gameDirLower = sfs::ToLowerNormalizePath(gameDir.c_str());
     sfs::g_dataDirLower = sfs::ToLowerNormalizePath((gameDir + L"Data\\").c_str());
     sfs::g_cacheDir     = cacheDir;
     sfs::g_cfg.logLevel = 1;
@@ -144,9 +145,11 @@ int main() {
     wchar_t oldCwd[MAX_PATH]{};
     GetCurrentDirectoryW(MAX_PATH, oldCwd);
     SetCurrentDirectoryW(gameDir.c_str());
+    const auto hitsBeforeRel = sfs::GetDirCacheStats().findHits;
     auto rRel = EnumDirW(L"data\\meshes\\actors\\character\\animations\\*.json");
     SetCurrentDirectoryW(oldCwd);
     assert(rRel.size() == 1);
+    assert(sfs::GetDirCacheStats().findHits == hitsBeforeRel + 1);
     std::printf("[PASS] Relative path replay\n");
 
     const auto hitsBeforeNeg = sfs::GetDirCacheStats().findHits;
@@ -240,6 +243,58 @@ int main() {
         assert(btbl2->dirs.count(L"scripts") && btbl2->dirs.at(L"scripts").indexByLower.count(L"vanillafile.pex"));
         assert(btbl2->dirs.count(L"meshes") == 0);
         std::printf("[PASS] Auto-Bootstrap vanilla.card isolation\n");
+    }
+
+    // Phase 3c: Undetected-MO2 safety guard (must skip DirCache instead of loading stale snapshot)
+    {
+        sfs::FingerprintResult badFp{};
+        badFp.valid = true;
+        badFp.underUsvfs = true;
+        badFp.detectedMo2Root.clear();
+        assert(!sfs::InitDirCacheV2(badFp, false));
+        assert(!sfs::GetDirCacheStats().loadedFromDisk);
+        std::printf("[PASS] Undetected-MO2 safety guard\n");
+    }
+
+    // Phase 3d: Qt-quoted ModOrganizer.ini parsing
+    {
+        const std::wstring mo2Sandbox = sandbox + L"\\MO2Quoted";
+        const std::wstring modsDir    = mo2Sandbox + L"\\My Mods";
+        const std::wstring profDir    = mo2Sandbox + L"\\profiles\\My Profile";
+        sfs::EnsureDirectoryTree(modsDir + L"\\TestMod\\meshes");
+        sfs::EnsureDirectoryTree(profDir);
+        CreateTextFile(mo2Sandbox + L"\\ModOrganizer.ini",
+            "[General]\n"
+            "selected_profile=\"My Profile\"\n"
+            "gamePath=\"D:/Fake Game\"\n"
+            "[Settings]\n"
+            "mod_directory=\"%BASE_DIR%/My Mods\"\n");
+        CreateTextFile(profDir + L"\\modlist.txt", "+TestMod\n");
+
+        std::wstring oldMo2 = sfs::g_cfg.mo2Root;
+        sfs::g_cfg.mo2Root = mo2Sandbox;
+        auto qfp = sfs::ComputeEnvironmentFingerprints();
+        sfs::g_cfg.mo2Root = oldMo2;
+
+        assert(qfp.valid);
+        assert(qfp.detectedProfile == L"My Profile");
+        assert(qfp.enabledModsChecked == 1);
+        std::printf("[PASS] Qt-quoted ModOrganizer.ini parsing\n");
+    }
+
+    // Phase 3e: Non-MO2 UI/Vortex fingerprint sensitivity
+    {
+        std::wstring oldMo2 = sfs::g_cfg.mo2Root;
+        sfs::g_cfg.mo2Root.clear();
+        auto nfp1 = sfs::ComputeEnvironmentFingerprints();
+        sfs::EnsureDirectoryTree(gameDir + L"Data\\interface\\exported");
+        CreateTextFile(gameDir + L"Data\\interface\\exported\\quest_journal.swf", "swf");
+        auto nfp2 = sfs::ComputeEnvironmentFingerprints();
+        sfs::g_cfg.mo2Root = oldMo2;
+
+        assert(nfp1.dirFingerprint.hi != nfp2.dirFingerprint.hi ||
+               nfp1.dirFingerprint.lo != nfp2.dirFingerprint.lo);
+        std::printf("[PASS] Non-MO2 UI/Vortex fingerprint sensitivity\n");
     }
 
     // Phase 4 (optional): Benchmark against a real MO2 setup when env vars are provided
