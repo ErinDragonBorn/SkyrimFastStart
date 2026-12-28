@@ -31,7 +31,7 @@ Instead of dumping your whole load order into one fragile cache, SkyrimFastStart
 
 ## Installation & Usage
 
-1. Download `SkyrimFastStart_v1.0.0.zip` from [Releases](../../releases) and install it as a regular mod.
+1. Download `SkyrimFastStart_v1.0.1.zip` from [Releases](../../releases) and install it as a regular mod.
 2. Launch Skyrim twice — launch #1 builds the cache, launch #2 starts up faster.
 
 ## Configuration
@@ -46,9 +46,12 @@ Edit `SKSE\Plugins\SkyrimFastStart.ini` (defaults work out of the box):
 | `ForceRebuild` | `0` | Set `1` to force a one-time full rebuild |
 | `LogLevel` | `1` | `0` Off / `1` Summary / `2` Verbose |
 | `CacheDir` | *(empty)* | Defaults to `%LOCALAPPDATA%\SkyrimFastStart`. **Do not** point this at MO2 `overwrite` or `mods`. |
+| `LogDir` | *(empty)* | Defaults to SE/VR SKSE log folder. Set `overwrite` for MO2 `overwrite\SKSE\Plugins`, or any custom folder. |
 | `MO2Root` | *(empty)* | Auto-detected; override only if needed |
 
-Log file: `Documents\My Games\Skyrim Special Edition\SKSE\SkyrimFastStart.log`
+Log file: `Documents\My Games\Skyrim Special Edition\SKSE\SkyrimFastStart.log` (or `Skyrim VR\SKSE\SkyrimFastStart.log` for VR, or your custom `LogDir`).
+
+> **Tip:** If you run into any issues while rebuilding Community Shaders shaders (or toggling CS features), temporarily set `EnableShaderCache=0` in `SkyrimFastStart.ini`, let shaders finish compiling once, then set it back to `1`.
 
 ## Manual Cache Cleanup
 

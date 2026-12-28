@@ -26,12 +26,14 @@ struct Config {
     bool         forceRebuild{ false };
     bool         disableDirCacheAtDataLoaded{ true };
     std::wstring cacheDir;  // Empty -> %LOCALAPPDATA%\SkyrimFastStart
+    std::wstring logDir;    // Empty -> My Games\Skyrim SE/VR\SKSE; "overwrite" -> Data\SKSE\Plugins
     std::wstring mo2Root;   // Empty -> auto-detected from DLL final path
     int          logLevel{ 1 }; // 0=Off, 1=Info, 2=Verbose
 };
 
 inline Config       g_cfg{};
 inline std::wstring g_gameDir;        // e.g. F:\SteamLibrary\...\Skyrim Special Edition\ (with trailing \)
+inline std::wstring g_gameDirLower;   // e.g. f:\steamlibrary\...\skyrim special edition\ (with trailing \)
 inline std::wstring g_dataDirLower;   // e.g. f:\steamlibrary\...\skyrim special edition\data\ (with trailing \)
 inline std::wstring g_cacheDir;       // resolved directory for DirCache & ShaderCache (no trailing \)
 inline std::wstring g_logPath;
@@ -113,14 +115,39 @@ inline bool EnsureDirectoryTree(const std::wstring& dirPath) {
     return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY));
 }
 
+inline bool IsRunningSkyrimVR() noexcept {
+    wchar_t exeBuf[MAX_PATH]{};
+    DWORD n = GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+    if (n == 0) return false;
+    constexpr const wchar_t kVrExe[] = L"skyrimvr.exe";
+    constexpr DWORD kVrLen = 12;
+    if (n < kVrLen) return false;
+    return _wcsicmp(exeBuf + (n - kVrLen), kVrExe) == 0;
+}
+
 inline void InitLogger() {
     g_startTickMs = NowMs();
-    PWSTR docsPath = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docsPath)) && docsPath) {
-        std::wstring skseLogs = std::wstring(docsPath) + L"\\My Games\\Skyrim Special Edition\\SKSE";
-        CoTaskMemFree(docsPath);
-        EnsureDirectoryTree(skseLogs);
-        g_logPath = skseLogs + L"\\SkyrimFastStart.log";
+    std::wstring logDir;
+    if (!g_cfg.logDir.empty()) {
+        if (_wcsicmp(g_cfg.logDir.c_str(), L"overwrite") == 0) {
+            logDir = g_gameDir + L"Data\\SKSE\\Plugins";
+        } else {
+            logDir = g_cfg.logDir;
+        }
+    } else {
+        PWSTR docsPath = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docsPath)) && docsPath) {
+            const wchar_t* gameSub = IsRunningSkyrimVR()
+                ? L"\\My Games\\Skyrim VR\\SKSE"
+                : L"\\My Games\\Skyrim Special Edition\\SKSE";
+            logDir = std::wstring(docsPath) + gameSub;
+            CoTaskMemFree(docsPath);
+        }
+    }
+
+    if (!logDir.empty()) {
+        EnsureDirectoryTree(logDir);
+        g_logPath = logDir + L"\\SkyrimFastStart.log";
     } else if (!g_cacheDir.empty()) {
         g_logPath = g_cacheDir + L"\\SkyrimFastStart.log";
     }
@@ -189,6 +216,7 @@ inline void LoadConfigFromIni(const std::wstring& iniPath) {
     g_cfg.disableDirCacheAtDataLoaded = readBool(L"General", L"DisableDirCacheAtDataLoaded", true);
     g_cfg.logLevel                    = static_cast<int>(GetPrivateProfileIntW(L"General", L"LogLevel", 1, iniPath.c_str()));
     g_cfg.cacheDir                    = readStr(L"Paths", L"CacheDir");
+    g_cfg.logDir                      = readStr(L"Paths", L"LogDir");
     g_cfg.mo2Root                     = readStr(L"Paths", L"MO2Root");
 
     if (g_cfg.cacheDir.empty()) {
@@ -208,6 +236,7 @@ inline void InitPaths(HMODULE selfMod) {
     if (slash != std::wstring::npos) {
         g_gameDir = exePath.substr(0, slash + 1);
     }
+    g_gameDirLower = ToLowerNormalizePath(g_gameDir.c_str());
     g_dataDirLower = ToLowerNormalizePath((g_gameDir + L"Data\\").c_str());
 
     // Look for SkyrimFastStart.ini next to our DLL

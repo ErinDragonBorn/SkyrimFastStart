@@ -31,7 +31,7 @@
 
 ## 安装&使用
 
-1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.0.zip`，作为普通 MOD 安装并启用。
+1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.1.zip`，作为普通 MOD 安装并启用。
 2. 启动两次游戏：第 1 次建立缓存，第 2 次启动后能更快加载启动速度。
 
 ## 配置说明
@@ -46,9 +46,12 @@
 | `ForceRebuild` | `0` | 设为 `1` 强制重建一次缓存 |
 | `LogLevel` | `1` | `0` 关 / `1` 摘要 / `2` 详细 |
 | `CacheDir` | *(留空)* | 默认 `%LOCALAPPDATA%\SkyrimFastStart`，**切勿**设为 MO2 的 `overwrite` 或 `mods` 目录 |
+| `LogDir` | *(留空)* | 默认 SE/VR 各自 SKSE 日志目录；填 `overwrite` 输出至 MO2 `overwrite\SKSE\Plugins`，也可填自定义路径 |
 | `MO2Root` | *(留空)* | 自动识别，一般无需填写 |
 
-日志文件：`Documents\My Games\Skyrim Special Edition\SKSE\SkyrimFastStart.log`
+日志文件：`Documents\My Games\Skyrim Special Edition\SKSE\SkyrimFastStart.log`（VR 版自动写入 `Skyrim VR\SKSE\SkyrimFastStart.log`，或你自定义的 `LogDir`）。
+
+> **提示：** 清空或重编 Community Shaders 着色器时，建议先临时将 `SkyrimFastStart.ini` 中的 `EnableShaderCache` 设为 `0`，待编译完成后再改回 `1`。
 
 ## 手动清理缓存
 

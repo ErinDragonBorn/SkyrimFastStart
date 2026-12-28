@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -41,14 +42,33 @@ struct CachedEntry {
     std::wstring nameLower;
 };
 
+struct WStrViewHash {
+    using is_transparent = void;
+    std::size_t operator()(std::wstring_view sv) const noexcept {
+        std::uint64_t h = 14695981039346656037ULL;
+        for (wchar_t c : sv) {
+            h ^= static_cast<std::uint64_t>(c);
+            h *= 1099511628211ULL;
+        }
+        return static_cast<std::size_t>(h);
+    }
+};
+
+struct WStrViewEqual {
+    using is_transparent = void;
+    bool operator()(std::wstring_view a, std::wstring_view b) const noexcept {
+        return a == b;
+    }
+};
+
 struct CachedDir {
-    std::vector<CachedEntry>                        entries;
-    std::unordered_map<std::wstring, std::uint32_t> indexByLower;
+    std::vector<CachedEntry>                                                     entries;
+    std::unordered_map<std::wstring, std::uint32_t, WStrViewHash, WStrViewEqual> indexByLower;
 };
 
 struct DirTable {
-    std::unordered_map<std::wstring, CachedDir> dirs;
-    std::uint32_t                               totalEntries{ 0 };
+    std::unordered_map<std::wstring, CachedDir, WStrViewHash, WStrViewEqual> dirs;
+    std::uint32_t                                                            totalEntries{ 0 };
 };
 
 #pragma pack(push, 1)

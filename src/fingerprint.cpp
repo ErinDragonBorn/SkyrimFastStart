@@ -439,6 +439,8 @@ FingerprintResult ComputeEnvironmentFingerprints() {
                         shdH.UpdateWStr(modName);
                         HashDirRecursiveStats(shdH, modShaders, 6, res.shaderFilesHashed);
                     }
+                    // Also track Community Shaders user settings so toggling CS features invalidates stale shader cache
+                    HashFileStat(shdH, modPath + L"\\SKSE\\Plugins\\CommunityShaders\\SettingsUser.json");
                 }
             }
         }
@@ -459,6 +461,7 @@ FingerprintResult ComputeEnvironmentFingerprints() {
                 shdH.UpdateWStr(L"overwrite");
                 HashDirRecursiveStats(shdH, owShaders, 6, res.shaderFilesHashed);
             }
+            HashFileStat(shdH, mo2.overwriteDir + L"\\SKSE\\Plugins\\CommunityShaders\\SettingsUser.json");
         }
     } else {
         // Non-MO2 fallback: hash game Data\Shaders directly
@@ -467,6 +470,7 @@ FingerprintResult ComputeEnvironmentFingerprints() {
         if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
             HashDirRecursiveStats(shdH, gameShaders, 6, res.shaderFilesHashed);
         }
+        HashFileStat(shdH, g_gameDir + L"Data\\SKSE\\Plugins\\CommunityShaders\\SettingsUser.json");
     }
 
     // Ordered dirFingerprint captures additions, deletions, updates, AND reordering!

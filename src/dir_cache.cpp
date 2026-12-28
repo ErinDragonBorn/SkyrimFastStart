@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -118,6 +119,23 @@ std::wstring AnsiToWideFile(LPCSTR s) {
     return out;
 }
 
+// Fast zero-allocation ASCII path widening; falls back to heap AnsiToWideFile on non-ASCII or long paths.
+LPCWSTR AnsiToWideStack(LPCSTR s, wchar_t* buf, std::size_t cap, std::wstring& heapFallback) {
+    if (!s || !*s) return L"";
+    std::size_t i = 0;
+    while (s[i] != '\0') {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c >= 0x80 || i + 1 >= cap) {
+            heapFallback = AnsiToWideFile(s);
+            return heapFallback.c_str();
+        }
+        buf[i] = static_cast<wchar_t>(c);
+        ++i;
+    }
+    buf[i] = L'\0';
+    return buf;
+}
+
 void FindDataWToA(const WIN32_FIND_DATAW& w, WIN32_FIND_DATAA& a) noexcept {
     std::memset(&a, 0, sizeof(a));
     a.dwFileAttributes = w.dwFileAttributes;
@@ -201,16 +219,94 @@ void FreeVirtualHandle(VirtualFindState* slot) noexcept {
     ReleaseSRWLockExclusive(&g_poolLock);
 }
 
-bool IsWhitelistedAssetRoot(const std::wstring& relPath) noexcept {
+bool NormalizePathToStack(LPCWSTR raw, wchar_t* buf, std::size_t cap, std::size_t& outLen) noexcept {
+    if (!raw || !*raw || cap < 2) return false;
+    const wchar_t* p = raw;
+    if ((p[0] == L'\\' && p[1] == L'\\' && p[2] == L'?' && p[3] == L'\\') ||
+        (p[0] == L'\\' && p[1] == L'?' && p[2] == L'?' && p[3] == L'\\')) {
+        p += 4;
+    }
+    std::size_t len = 0;
+    bool prevSlash = false;
+    for (; *p != L'\0'; ++p) {
+        wchar_t c = (*p == L'/') ? L'\\' : *p;
+        if (c == L'\\') {
+            if (prevSlash && len > 0) continue;
+            prevSlash = true;
+        } else {
+            prevSlash = false;
+            c = FastLowerW(c);
+        }
+        if (len + 1 >= cap) return false;
+        buf[len++] = c;
+    }
+    if (len == 0) return false;
+    buf[len] = L'\0';
+    outLen = len;
+    return true;
+}
+
+bool IsWhitelistedAssetRootView(std::wstring_view relPath) noexcept {
     if (relPath.empty()) return false;
     const std::size_t slash = relPath.find(L'\\');
-    const std::size_t rootLen = (slash == std::wstring::npos) ? relPath.size() : slash;
+    const std::size_t rootLen = (slash == std::wstring_view::npos) ? relPath.size() : slash;
     for (const wchar_t* r : kAssetRoots) {
         if (std::wcslen(r) == rootLen && std::wmemcmp(relPath.data(), r, rootLen) == 0) {
             return true;
         }
     }
     return false;
+}
+
+// Returns: 1 = extracted into outRel (zero alloc), 0 = outside whitelisted Data roots, -1 = buffer overflow (use heap fallback)
+int ExtractRelAssetPathView(LPCWSTR rawPath, wchar_t* normBuf, std::size_t normCap, std::wstring_view& outRel) noexcept {
+    if (!rawPath || !*rawPath) return 0;
+    std::size_t len = 0;
+    if (!NormalizePathToStack(rawPath, normBuf, normCap, len)) {
+        return (*rawPath == L'\0') ? 0 : -1;
+    }
+
+    std::wstring_view norm(normBuf, len);
+    while (norm.size() >= 2 && norm[0] == L'.' && norm[1] == L'\\') {
+        norm.remove_prefix(2);
+    }
+    while (!norm.empty() && norm.back() == L'\\') {
+        norm.remove_suffix(1);
+    }
+    if (norm.empty()) return 0;
+
+    if (norm.find(L"\\..\\") != std::wstring_view::npos ||
+        (norm.size() >= 3 && norm.substr(norm.size() - 3) == L"\\..") ||
+        (norm.size() >= 3 && norm.substr(0, 3) == L"..\\")) {
+        return 0;
+    }
+
+    if (norm.size() > g_dataDirLower.size() &&
+        norm.substr(0, g_dataDirLower.size()) == g_dataDirLower) {
+        outRel = norm.substr(g_dataDirLower.size());
+    } else if (norm.size() > 5 && norm.substr(0, 5) == L"data\\") {
+        wchar_t cwdBuf[MAX_PATH]{};
+        DWORD n = GetCurrentDirectoryW(MAX_PATH, cwdBuf);
+        if (n == 0 || n >= MAX_PATH) return 0;
+        wchar_t cwdNorm[MAX_PATH + 2]{};
+        std::size_t cwdLen = 0;
+        if (!NormalizePathToStack(cwdBuf, cwdNorm, MAX_PATH + 1, cwdLen)) return 0;
+        if (cwdNorm[cwdLen - 1] != L'\\') {
+            cwdNorm[cwdLen++] = L'\\';
+            cwdNorm[cwdLen] = L'\0';
+        }
+        std::wstring_view cwdView(cwdNorm, cwdLen);
+        if (cwdView != g_gameDirLower) return 0;
+        outRel = norm.substr(5);
+    } else {
+        return 0;
+    }
+
+    return IsWhitelistedAssetRootView(outRel) ? 1 : 0;
+}
+
+bool IsWhitelistedAssetRoot(const std::wstring& relPath) noexcept {
+    return IsWhitelistedAssetRootView(relPath);
 }
 
 bool ExtractRelAssetPath(LPCWSTR rawPath, std::wstring& outRel) {
@@ -266,6 +362,49 @@ void FillWin32FindData(const CachedEntry& e, WIN32_FIND_DATAW& out) noexcept {
     out.cAlternateFileName[n2] = L'\0';
 }
 
+void FillWin32FindDataA(const CachedEntry& e, WIN32_FIND_DATAA& out) noexcept {
+    std::memset(&out, 0, sizeof(out));
+    out.dwFileAttributes = e.dwFileAttributes;
+    out.ftCreationTime   = e.ftCreationTime;
+    out.ftLastAccessTime = e.ftLastAccessTime;
+    out.ftLastWriteTime  = e.ftLastWriteTime;
+    out.nFileSizeHigh    = e.nFileSizeHigh;
+    out.nFileSizeLow     = e.nFileSizeLow;
+    out.dwReserved0      = e.dwReserved0;
+
+    const std::size_t n1 = std::min<std::size_t>(e.name.size(), MAX_PATH - 1);
+    bool ascii1 = true;
+    for (std::size_t i = 0; i < n1; ++i) {
+        const wchar_t c = e.name[i];
+        if (c >= 0x80) { ascii1 = false; break; }
+        out.cFileName[i] = static_cast<char>(c);
+    }
+    if (ascii1) {
+        out.cFileName[n1] = '\0';
+    } else {
+        const UINT cp = FileApiCodePage();
+        WideCharToMultiByte(cp, 0, e.name.c_str(), -1, out.cFileName, MAX_PATH, nullptr, nullptr);
+        out.cFileName[MAX_PATH - 1] = '\0';
+    }
+
+    if (!e.altName.empty()) {
+        const std::size_t n2 = std::min<std::size_t>(e.altName.size(), 13);
+        bool ascii2 = true;
+        for (std::size_t i = 0; i < n2; ++i) {
+            const wchar_t c = e.altName[i];
+            if (c >= 0x80) { ascii2 = false; break; }
+            out.cAlternateFileName[i] = static_cast<char>(c);
+        }
+        if (ascii2) {
+            out.cAlternateFileName[n2] = '\0';
+        } else {
+            const UINT cp = FileApiCodePage();
+            WideCharToMultiByte(cp, 0, e.altName.c_str(), -1, out.cAlternateFileName, 14, nullptr, nullptr);
+            out.cAlternateFileName[13] = '\0';
+        }
+    }
+}
+
 CachedEntry CaptureFindData(const WIN32_FIND_DATAW& d) {
     CachedEntry e{};
     e.dwFileAttributes = d.dwFileAttributes;
@@ -290,12 +429,12 @@ bool EntryMatches(const VirtualFindState& st, const CachedEntry& e) noexcept {
     return WinWildcardMatch(st.patternLower.c_str(), e.nameLower.c_str());
 }
 
-bool IsProvablyNonExistentDir(const DirTable& table, const std::wstring& relDir) {
+bool IsProvablyNonExistentDir(const DirTable& table, std::wstring_view relDir) {
     std::size_t pos = relDir.find(L'\\');
-    while (pos != std::wstring::npos) {
-        std::wstring parent = relDir.substr(0, pos);
+    while (pos != std::wstring_view::npos) {
+        std::wstring_view parent = relDir.substr(0, pos);
         const std::size_t nextSlash = relDir.find(L'\\', pos + 1);
-        std::wstring child = (nextSlash == std::wstring::npos)
+        std::wstring_view child = (nextSlash == std::wstring_view::npos)
             ? relDir.substr(pos + 1)
             : relDir.substr(pos + 1, nextSlash - pos - 1);
 
@@ -315,13 +454,13 @@ bool IsProvablyNonExistentDir(const DirTable& table, const std::wstring& relDir)
     return false;
 }
 
-int LookupPathInTable(const DirTable& table, const std::wstring& relPath, const CachedEntry*& outEntry, DWORD& outLastError) {
+int LookupPathInTable(const DirTable& table, std::wstring_view relPath, const CachedEntry*& outEntry, DWORD& outLastError) {
     const std::size_t slash = relPath.find_last_of(L'\\');
-    if (slash == std::wstring::npos) {
+    if (slash == std::wstring_view::npos) {
         return -1;
     }
-    std::wstring parent = relPath.substr(0, slash);
-    std::wstring child  = relPath.substr(slash + 1);
+    std::wstring_view parent = relPath.substr(0, slash);
+    std::wstring_view child  = relPath.substr(slash + 1);
 
     auto it = table.dirs.find(parent);
     if (it != table.dirs.end()) {
@@ -343,8 +482,8 @@ int LookupPathInTable(const DirTable& table, const std::wstring& relPath, const 
 
 int TryServeFindFromTable(
     const std::shared_ptr<const DirTable>& table,
-    const std::wstring& relDir,
-    const std::wstring& patLower,
+    std::wstring_view relDir,
+    std::wstring_view patLower,
     bool matchAll,
     bool dirsOnly,
     LPWIN32_FIND_DATAW outData,
@@ -362,7 +501,7 @@ int TryServeFindFromTable(
 
     const CachedDir& dir = it->second;
 
-    if (!matchAll && patLower.find(L'*') == std::wstring::npos && patLower.find(L'?') == std::wstring::npos) {
+    if (!matchAll && patLower.find(L'*') == std::wstring_view::npos && patLower.find(L'?') == std::wstring_view::npos) {
         auto cit = dir.indexByLower.find(patLower);
         if (cit == dir.indexByLower.end()) {
             SetLastError(ERROR_FILE_NOT_FOUND);
@@ -379,7 +518,7 @@ int TryServeFindFromTable(
         if (!st) return 0;
         st->tableRef     = table;
         st->dir          = &dir;
-        st->patternLower = patLower;
+        st->patternLower.assign(patLower);
         st->matchAll     = false;
         st->dirsOnly     = dirsOnly;
         st->nextIdx      = dir.entries.size();
@@ -391,12 +530,16 @@ int TryServeFindFromTable(
 
     VirtualFindState* st = AllocVirtualHandle();
     if (!st) return 0;
-    st->tableRef     = table;
-    st->dir          = &dir;
-    st->patternLower = patLower;
-    st->matchAll     = matchAll;
-    st->dirsOnly     = dirsOnly;
-    st->nextIdx      = 0;
+    st->tableRef = table;
+    st->dir      = &dir;
+    if (!matchAll) {
+        st->patternLower.assign(patLower);
+    } else {
+        st->patternLower.clear();
+    }
+    st->matchAll = matchAll;
+    st->dirsOnly = dirsOnly;
+    st->nextIdx  = 0;
 
     while (st->nextIdx < dir.entries.size()) {
         const CachedEntry& e = dir.entries[st->nextIdx++];
@@ -425,18 +568,27 @@ int CoreFindFirstPreCheck(
     HANDLE&            outHandle,
     std::wstring&      outRecordDir)
 {
-    std::wstring relFull;
-    if (!ExtractRelAssetPath(lpFileNameW, relFull)) {
+    wchar_t normBuf[512];
+    std::wstring_view relFull;
+    std::wstring relFullHeap;
+    int er = ExtractRelAssetPathView(lpFileNameW, normBuf, 512, relFull);
+    if (er == 0) {
         return 0;
+    }
+    if (er < 0) {
+        if (!ExtractRelAssetPath(lpFileNameW, relFullHeap)) {
+            return 0;
+        }
+        relFull = relFullHeap;
     }
 
     const std::size_t slash = relFull.find_last_of(L'\\');
-    if (slash == std::wstring::npos) {
+    if (slash == std::wstring_view::npos) {
         return 0;
     }
-    std::wstring relDir   = relFull.substr(0, slash);
-    std::wstring patLower = relFull.substr(slash + 1);
-    if (patLower.empty() || patLower.find_first_of(L"<>\"") != std::wstring::npos) {
+    std::wstring_view relDir   = relFull.substr(0, slash);
+    std::wstring_view patLower = relFull.substr(slash + 1);
+    if (patLower.empty() || patLower.find_first_of(L"<>\"") != std::wstring_view::npos) {
         return 0;
     }
 
@@ -464,12 +616,13 @@ int CoreFindFirstPreCheck(
             auto it = g_recTable->dirs.find(relDir);
             if (it != g_recTable->dirs.end()) {
                 auto miniTbl = std::make_shared<DirTable>();
-                CachedDir& dst = miniTbl->dirs[relDir];
+                std::wstring relDirStr(relDir);
+                CachedDir& dst = miniTbl->dirs[relDirStr];
                 dst.entries      = it->second.entries;
                 dst.indexByLower = it->second.indexByLower;
                 ReleaseSRWLockShared(&g_recLock);
 
-                if (TryServeFindFromTable(miniTbl, relDir, patLower, matchAll, dirsOnly, outData, outHandle) == 1) {
+                if (TryServeFindFromTable(miniTbl, relDirStr, patLower, matchAll, dirsOnly, outData, outHandle) == 1) {
                     g_findHits.fetch_add(1, std::memory_order_relaxed);
                     return 1;
                 }
@@ -489,7 +642,7 @@ int CoreFindFirstPreCheck(
 
     g_findMisses.fetch_add(1, std::memory_order_relaxed);
     if (matchAll && !dirsOnly) {
-        outRecordDir = std::move(relDir);
+        outRecordDir.assign(relDir);
     }
     return 0;
 }
@@ -527,6 +680,29 @@ BOOL ServeVirtualFindNextW(HANDLE hFindFile, LPWIN32_FIND_DATAW lpFindFileData) 
     return FALSE;
 }
 
+BOOL ServeVirtualFindNextA(HANDLE hFindFile, LPWIN32_FIND_DATAA lpFindFileData) noexcept {
+    if (!lpFindFileData) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    auto* st = reinterpret_cast<VirtualFindState*>(hFindFile);
+    const CachedDir* dir = st->dir;
+    if (!dir) {
+        SetLastError(ERROR_NO_MORE_FILES);
+        return FALSE;
+    }
+    while (st->nextIdx < dir->entries.size()) {
+        const CachedEntry& e = dir->entries[st->nextIdx++];
+        if (EntryMatches(*st, e)) {
+            FillWin32FindDataA(e, *lpFindFileData);
+            SetLastError(ERROR_SUCCESS);
+            return TRUE;
+        }
+    }
+    SetLastError(ERROR_NO_MORE_FILES);
+    return FALSE;
+}
+
 void RecordFindNextResult(HANDLE realH, BOOL ok, DWORD lastErr, const WIN32_FIND_DATAW* entry) {
     AcquireSRWLockExclusive(&g_activeRecLock);
     auto it = g_activeRecords.find(realH);
@@ -542,9 +718,18 @@ void RecordFindNextResult(HANDLE realH, BOOL ok, DWORD lastErr, const WIN32_FIND
 
 // Unified attribute lookup: returns 1 (found, fills outData), 0 (not found, sets outErr), -1 (unknown)
 int CoreLookupAttrW(LPCWSTR lpFileNameW, WIN32_FILE_ATTRIBUTE_DATA& outData, DWORD& outErr) {
-    std::wstring rel;
-    if (!ExtractRelAssetPath(lpFileNameW, rel)) {
+    wchar_t normBuf[512];
+    std::wstring_view rel;
+    std::wstring relHeap;
+    int er = ExtractRelAssetPathView(lpFileNameW, normBuf, 512, rel);
+    if (er == 0) {
         return -1;
+    }
+    if (er < 0) {
+        if (!ExtractRelAssetPath(lpFileNameW, relHeap)) {
+            return -1;
+        }
+        rel = relHeap;
     }
 
     auto copyAttr = [](const CachedEntry& e, WIN32_FILE_ATTRIBUTE_DATA& dst) {
@@ -557,24 +742,24 @@ int CoreLookupAttrW(LPCWSTR lpFileNameW, WIN32_FILE_ATTRIBUTE_DATA& outData, DWO
     };
 
     if (g_replayMode) {
-        std::shared_ptr<const DirTable> tbl;
+        // Lookup directly under shared SRW lock without copying shared_ptr (zero atomic refcount overhead)
         AcquireSRWLockShared(&g_frozenLock);
-        tbl = g_frozenTable;
-        ReleaseSRWLockShared(&g_frozenLock);
-
-        if (tbl) {
+        if (g_frozenTable) {
             const CachedEntry* ent = nullptr;
-            int r = LookupPathInTable(*tbl, rel, ent, outErr);
+            int r = LookupPathInTable(*g_frozenTable, rel, ent, outErr);
             if (r == 1) {
                 copyAttr(*ent, outData);
+                ReleaseSRWLockShared(&g_frozenLock);
                 g_attrHits.fetch_add(1, std::memory_order_relaxed);
                 return 1;
             }
             if (r == 0) {
+                ReleaseSRWLockShared(&g_frozenLock);
                 g_attrHits.fetch_add(1, std::memory_order_relaxed);
                 return 0;
             }
         }
+        ReleaseSRWLockShared(&g_frozenLock);
     } else {
         AcquireSRWLockShared(&g_recLock);
         if (g_recTable) {
@@ -852,11 +1037,13 @@ HANDLE WINAPI hkFindFirstFileExA(
     }
 
     ReentrancyGuard guard;
-    std::wstring widePath = AnsiToWideFile(lpFileName);
+    wchar_t wideBuf[512];
+    std::wstring wideHeap;
+    LPCWSTR widePath = AnsiToWideStack(lpFileName, wideBuf, 512, wideHeap);
     WIN32_FIND_DATAW wData{};
     HANDLE vh = INVALID_HANDLE_VALUE;
     std::wstring recDir;
-    if (CoreFindFirstPreCheck(widePath.c_str(), fSearchOp, &wData, vh, recDir) == 1) {
+    if (CoreFindFirstPreCheck(widePath, fSearchOp, &wData, vh, recDir) == 1) {
         if (vh != INVALID_HANDLE_VALUE) {
             FindDataWToA(wData, *static_cast<LPWIN32_FIND_DATAA>(lpFindFileData));
         }
@@ -866,7 +1053,7 @@ HANDLE WINAPI hkFindFirstFileExA(
     // When recording a directory from an ANSI call, invoke oFindFirstFileExW so we capture
     // lossless UTF-16 filenames (preserving Korean/Japanese/accented names for OAR's W calls).
     if (!recDir.empty()) {
-        HANDLE realH = oFindFirstFileExW(widePath.c_str(), fInfoLevelId, &wData, fSearchOp, lpSearchFilter, dwAdditionalFlags);
+        HANDLE realH = oFindFirstFileExW(widePath, fInfoLevelId, &wData, fSearchOp, lpSearchFilter, dwAdditionalFlags);
         const DWORD lastErr = GetLastError();
         if (realH != INVALID_HANDLE_VALUE) {
             FindDataWToA(wData, *static_cast<LPWIN32_FIND_DATAA>(lpFindFileData));
@@ -885,11 +1072,13 @@ HANDLE WINAPI hkFindFirstFileA(LPCSTR lpFileName, LPWIN32_FIND_DATAA lpFindFileD
     }
 
     ReentrancyGuard guard;
-    std::wstring widePath = AnsiToWideFile(lpFileName);
+    wchar_t wideBuf[512];
+    std::wstring wideHeap;
+    LPCWSTR widePath = AnsiToWideStack(lpFileName, wideBuf, 512, wideHeap);
     WIN32_FIND_DATAW wData{};
     HANDLE vh = INVALID_HANDLE_VALUE;
     std::wstring recDir;
-    if (CoreFindFirstPreCheck(widePath.c_str(), FindExSearchNameMatch, &wData, vh, recDir) == 1) {
+    if (CoreFindFirstPreCheck(widePath, FindExSearchNameMatch, &wData, vh, recDir) == 1) {
         if (vh != INVALID_HANDLE_VALUE) {
             FindDataWToA(wData, *lpFindFileData);
         }
@@ -897,7 +1086,7 @@ HANDLE WINAPI hkFindFirstFileA(LPCSTR lpFileName, LPWIN32_FIND_DATAA lpFindFileD
     }
 
     if (!recDir.empty()) {
-        HANDLE realH = oFindFirstFileW(widePath.c_str(), &wData);
+        HANDLE realH = oFindFirstFileW(widePath, &wData);
         const DWORD lastErr = GetLastError();
         if (realH != INVALID_HANDLE_VALUE) {
             FindDataWToA(wData, *lpFindFileData);
@@ -928,16 +1117,7 @@ BOOL WINAPI hkFindNextFileW(HANDLE hFindFile, LPWIN32_FIND_DATAW lpFindFileData)
 
 BOOL WINAPI hkFindNextFileA(HANDLE hFindFile, LPWIN32_FIND_DATAA lpFindFileData) {
     if (IsVirtualHandle(hFindFile)) {
-        if (!lpFindFileData) {
-            SetLastError(ERROR_INVALID_PARAMETER);
-            return FALSE;
-        }
-        WIN32_FIND_DATAW wData{};
-        BOOL ok = ServeVirtualFindNextW(hFindFile, &wData);
-        if (ok) {
-            FindDataWToA(wData, *lpFindFileData);
-        }
-        return ok;
+        return ServeVirtualFindNextA(hFindFile, lpFindFileData);
     }
     if (t_inHook || g_replayMode || !g_active.load(std::memory_order_acquire)) {
         return oFindNextFileA(hFindFile, lpFindFileData);
@@ -1035,10 +1215,12 @@ DWORD WINAPI hkGetFileAttributesA(LPCSTR lpFileName) {
         return oGetFileAttributesA(lpFileName);
     }
     ReentrancyGuard guard;
-    std::wstring widePath = AnsiToWideFile(lpFileName);
+    wchar_t wideBuf[512];
+    std::wstring wideHeap;
+    LPCWSTR widePath = AnsiToWideStack(lpFileName, wideBuf, 512, wideHeap);
     WIN32_FILE_ATTRIBUTE_DATA data{};
     DWORD err = ERROR_SUCCESS;
-    int r = CoreLookupAttrW(widePath.c_str(), data, err);
+    int r = CoreLookupAttrW(widePath, data, err);
     if (r == 1) { SetLastError(ERROR_SUCCESS); return data.dwFileAttributes; }
     if (r == 0) { SetLastError(err); return INVALID_FILE_ATTRIBUTES; }
     return oGetFileAttributesA(lpFileName);
@@ -1076,10 +1258,12 @@ BOOL WINAPI hkGetFileAttributesExA(
         return oGetFileAttributesExA(lpFileName, fInfoLevelId, lpFileInformation);
     }
     ReentrancyGuard guard;
-    std::wstring widePath = AnsiToWideFile(lpFileName);
+    wchar_t wideBuf[512];
+    std::wstring wideHeap;
+    LPCWSTR widePath = AnsiToWideStack(lpFileName, wideBuf, 512, wideHeap);
     WIN32_FILE_ATTRIBUTE_DATA data{};
     DWORD err = ERROR_SUCCESS;
-    int r = CoreLookupAttrW(widePath.c_str(), data, err);
+    int r = CoreLookupAttrW(widePath, data, err);
     if (r == 1) {
         *static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(lpFileInformation) = data;
         SetLastError(ERROR_SUCCESS);

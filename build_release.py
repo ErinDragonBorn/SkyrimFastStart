@@ -2,7 +2,7 @@ import os
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = "v1.0.0"
+VERSION = "v1.0.1"
 OUT_ZIP = os.path.join(ROOT, "release", f"SkyrimFastStart_{VERSION}.zip")
 
 FILES = [
