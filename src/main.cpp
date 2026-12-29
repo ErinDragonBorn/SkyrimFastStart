@@ -76,7 +76,7 @@ struct SKSEMessagingInterface {
 };
 
 constexpr std::uint32_t kInterface_Messaging = 5;
-constexpr std::uint32_t kPluginVersion       = 0x01000200u; // v1.0.2
+constexpr std::uint32_t kPluginVersion       = 0x01000300u; // v1.0.3
 
 HMODULE                g_hModule{ nullptr };
 std::atomic<bool>      g_preloaded{ false };
@@ -108,7 +108,7 @@ void DoPreloadInit(const char* caller) {
     g_forceRebuildEffective = sfs::g_cfg.forceRebuild;
 
     SFS_LOG("============================================================");
-    SFS_LOG("SkyrimFastStart v1.0.2 initializing via %s", caller);
+    SFS_LOG("SkyrimFastStart v1.0.3 initializing via %s", caller);
     SFS_LOG("GameDir  : %s", sfs::WideToUtf8(sfs::g_gameDir).c_str());
     SFS_LOG("CacheDir : %s", sfs::WideToUtf8(sfs::g_cacheDir).c_str());
     SFS_LOG("Options  : DirCache=%d, ShaderCache=%d, ForceRebuild=%d",

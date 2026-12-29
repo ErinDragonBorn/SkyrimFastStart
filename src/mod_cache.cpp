@@ -418,7 +418,7 @@ bool BootstrapVanillaCardFromRecordedTable(
     const FingerprintResult& fp,
     const DirTable&          recordedTable)
 {
-    if (fp.layers.empty() || recordedTable.dirs.empty()) return false;
+    if (fp.layers.empty()) return false;
 
     const std::wstring cardsRoot = g_cacheDir + L"\\ModCards";
     if (!EnsureDirectoryTree(cardsRoot)) {
@@ -481,11 +481,13 @@ bool BootstrapVanillaCardFromRecordedTable(
     ModCardData vanillaCard;
     Hash128 vanillaFp{};
     bool foundVanillaLayer = false;
+    std::wstring vanillaDataPath;
     std::wstring vanillaCardPath = cardsRoot + L"\\vanilla.card";
 
     for (const auto& layer : fp.layers) {
         if (layer.isVanilla) {
             vanillaFp         = layer.layerFp;
+            vanillaDataPath   = layer.path;
             vanillaCardPath   = BuildCardFilePath(cardsRoot, layer);
             foundVanillaLayer = true;
             break;
@@ -513,6 +515,49 @@ bool BootstrapVanillaCardFromRecordedTable(
             vanillaCard.totalEntries += static_cast<std::uint32_t>(vDir.entries.size());
             vanillaCard.dirs.push_back(std::move(vDir));
         }
+    }
+
+    // Supplement any whitelisted asset roots that were NOT passively recorded on Launch #1
+    // (e.g. if Skyrim skipped walking Data\scripts\* while OAR walked Data\meshes\* — prevents SkyUI error code 7)
+    for (const wchar_t* root : kAssetRoots) {
+        if (recordedTable.dirs.find(std::wstring_view(root)) != recordedTable.dirs.end()) {
+            continue;
+        }
+        std::wstring realRoot = vanillaDataPath + L"\\" + root;
+        DWORD attr = GetFileAttributesW(realRoot.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            continue;
+        }
+
+        ModCardData missingCard;
+        ScanLayerDirRecursive(realRoot, std::wstring(root), missingCard, 0);
+        std::uint32_t addedDirs = 0;
+        std::uint32_t addedEntries = 0;
+        for (auto& cd : missingCard.dirs) {
+            if (recordedTable.dirs.find(cd.relDir) != recordedTable.dirs.end()) {
+                continue;
+            }
+            auto nvIt = nonVanillaSet.find(cd.relDir);
+            CardDir vDir;
+            vDir.relDir = std::move(cd.relDir);
+            for (auto& e : cd.entries) {
+                if (e.nameLower == L"." || e.nameLower == L"..") continue;
+                if (nvIt != nonVanillaSet.end() && nvIt->second.count(e.nameLower) > 0) {
+                    continue;
+                }
+                vDir.entries.push_back(std::move(e));
+            }
+            if (!vDir.entries.empty()) {
+                addedEntries += static_cast<std::uint32_t>(vDir.entries.size());
+                ++addedDirs;
+                vanillaCard.totalEntries += static_cast<std::uint32_t>(vDir.entries.size());
+                vanillaCard.dirs.push_back(std::move(vDir));
+            }
+        }
+        SFS_LOG("[ModCache] Bootstrap supplemented missing root '%s' (%u dirs, %u vanilla entries).",
+                WideToUtf8(root).c_str(),
+                static_cast<unsigned>(addedDirs),
+                static_cast<unsigned>(addedEntries));
     }
 
     if (!SaveModCardAtomic(vanillaCardPath, vanillaFp, vanillaCard)) {

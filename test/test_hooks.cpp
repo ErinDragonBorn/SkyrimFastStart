@@ -194,13 +194,16 @@ int main() {
                 static_cast<unsigned long long>(shSt.misses),
                 static_cast<unsigned long long>(shSt.savedBytes));
 
-    // Phase 3b: Automatic vanilla.card bootstrap
+    // Phase 3b: Automatic vanilla.card bootstrap (including missing-root supplement)
     {
         const std::wstring bootSandbox = sandbox + L"\\Bootstrap";
+        const std::wstring bootGameData = bootSandbox + L"\\GameData";
         const std::wstring bootModDir  = bootSandbox + L"\\ModA";
         const std::wstring bootCache   = bootSandbox + L"\\Cache";
+        sfs::EnsureDirectoryTree(bootGameData + L"\\scripts");
         sfs::EnsureDirectoryTree(bootModDir + L"\\meshes");
         sfs::EnsureDirectoryTree(bootCache);
+        CreateTextFile(bootGameData + L"\\scripts\\SKSE.pex", "pex");
         CreateTextFile(bootModDir + L"\\meshes\\ModFile.nif", "nif");
 
         sfs::g_cacheDir = bootCache;
@@ -208,18 +211,11 @@ int main() {
         sfs::FingerprintResult bfp{};
         bfp.valid = true;
         bfp.detectedMo2Root = bootSandbox;
-        bfp.layers.push_back(sfs::ModLayerInfo{ L"vanilla", bootSandbox + L"\\GameData", { 0x1111ULL, 0x2222ULL }, true, false });
+        bfp.layers.push_back(sfs::ModLayerInfo{ L"vanilla", bootGameData, { 0x1111ULL, 0x2222ULL }, true, false });
         bfp.layers.push_back(sfs::ModLayerInfo{ L"mod:ModA", bootModDir, { 0x3333ULL, 0x4444ULL }, false, false });
 
+        // Simulate Launch #1 where only meshes\ was passively recorded (scripts\ omitted — SkyUI error code 7 repro)
         sfs::DirTable recorded;
-        sfs::CachedDir cdScripts;
-        sfs::CachedEntry ve{};
-        ve.name = L"VanillaFile.pex";
-        ve.nameLower = L"vanillafile.pex";
-        cdScripts.entries.push_back(ve);
-        cdScripts.indexByLower.emplace(ve.nameLower, 0u);
-        recorded.dirs.emplace(L"scripts", std::move(cdScripts));
-
         sfs::CachedDir cdMeshes;
         sfs::CachedEntry me{};
         me.name = L"ModFile.nif";
@@ -233,16 +229,16 @@ int main() {
         sfs::IncrementalBuildStats bst{};
         std::shared_ptr<const sfs::DirTable> btbl;
         assert(sfs::BuildMergedDirTableIncremental(bfp, false, btbl, bst));
-        assert(btbl->dirs.count(L"scripts") && btbl->dirs.at(L"scripts").indexByLower.count(L"vanillafile.pex"));
+        assert(btbl->dirs.count(L"scripts") && btbl->dirs.at(L"scripts").indexByLower.count(L"skse.pex"));
         assert(btbl->dirs.count(L"meshes") && btbl->dirs.at(L"meshes").indexByLower.count(L"modfile.nif"));
 
         bfp.layers.pop_back();
         sfs::IncrementalBuildStats bst2{};
         std::shared_ptr<const sfs::DirTable> btbl2;
         assert(sfs::BuildMergedDirTableIncremental(bfp, false, btbl2, bst2));
-        assert(btbl2->dirs.count(L"scripts") && btbl2->dirs.at(L"scripts").indexByLower.count(L"vanillafile.pex"));
+        assert(btbl2->dirs.count(L"scripts") && btbl2->dirs.at(L"scripts").indexByLower.count(L"skse.pex"));
         assert(btbl2->dirs.count(L"meshes") == 0);
-        std::printf("[PASS] Auto-Bootstrap vanilla.card isolation\n");
+        std::printf("[PASS] Auto-Bootstrap vanilla.card isolation & missing-root supplement\n");
     }
 
     // Phase 3c: Undetected-MO2 safety guard (must skip DirCache instead of loading stale snapshot)
