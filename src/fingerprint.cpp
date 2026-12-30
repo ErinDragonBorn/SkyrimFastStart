@@ -3,9 +3,11 @@
 #include "dir_table.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 namespace sfs {
@@ -393,9 +395,9 @@ bool ReadWholeFileBytes(const std::wstring& path, std::vector<std::uint8_t>& out
     return true;
 }
 
-Hash128 ComputeSingleModLayerFp(const std::wstring& modPath, bool recursiveAssets) {
+Hash128 ComputeSingleModLayerFp(const std::wstring& modPath, bool recursiveAssets, int maxDepth = 6) {
     Hasher128 h;
-    const std::uint32_t kLayerFpVer = 2;
+    const std::uint32_t kLayerFpVer = (recursiveAssets && maxDepth > 6) ? 3u : 2u;
     h.UpdatePod(kLayerFpVer);
     HashFileStat(h, modPath);
     HashFileStat(h, modPath + L"\\meta.ini");
@@ -403,7 +405,7 @@ Hash128 ComputeSingleModLayerFp(const std::wstring& modPath, bool recursiveAsset
     for (const wchar_t* r : kAssetRoots) {
         std::wstring sub = modPath + L"\\" + r;
         if (HashFileStat(h, sub) && recursiveAssets) {
-            HashDirRecursiveStats(h, sub, 6, dummyCount);
+            HashDirRecursiveStats(h, sub, maxDepth, dummyCount);
         }
     }
     return h.Final();
@@ -490,7 +492,9 @@ FingerprintResult ComputeEnvironmentFingerprints() {
                     ModLayerInfo layer{};
                     layer.key     = L"mod:" + modName;
                     layer.path    = modPath;
-                    layer.layerFp = ComputeSingleModLayerFp(modPath, false);
+                    if (!g_cfg.deepModScan) {
+                        layer.layerFp = ComputeSingleModLayerFp(modPath, false, 6);
+                    }
                     res.layers.push_back(std::move(layer));
                     ++res.enabledModsChecked;
 
@@ -507,6 +511,31 @@ FingerprintResult ComputeEnvironmentFingerprints() {
             }
         }
 
+        if (g_cfg.deepModScan && res.enabledModsChecked > 0) {
+            std::atomic<std::size_t> next{ 0 };
+            auto worker = [&]() {
+                for (;;) {
+                    const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= res.layers.size()) break;
+                    if (res.layers[i].key.rfind(L"mod:", 0) == 0) {
+                        res.layers[i].layerFp = ComputeSingleModLayerFp(res.layers[i].path, true, 32);
+                    }
+                }
+            };
+            const unsigned int hw = std::thread::hardware_concurrency();
+            const std::size_t numThreads = std::min<std::size_t>(
+                res.enabledModsChecked,
+                std::min(8u, std::max(2u, hw)));
+            std::vector<std::thread> threads;
+            threads.reserve(numThreads);
+            for (std::size_t t = 0; t < numThreads; ++t) {
+                threads.emplace_back(worker);
+            }
+            for (auto& th : threads) {
+                th.join();
+            }
+        }
+
         // Highest priority layer: MO2 overwrite
         DWORD owAttr = GetFileAttributesW(mo2.overwriteDir.c_str());
         if (owAttr != INVALID_FILE_ATTRIBUTES && (owAttr & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -514,7 +543,7 @@ FingerprintResult ComputeEnvironmentFingerprints() {
             owLayer.key         = L"overwrite";
             owLayer.path        = mo2.overwriteDir;
             owLayer.isOverwrite = true;
-            owLayer.layerFp     = ComputeSingleModLayerFp(mo2.overwriteDir, true);
+            owLayer.layerFp     = ComputeSingleModLayerFp(mo2.overwriteDir, true, g_cfg.deepModScan ? 32 : 6);
             res.layers.push_back(std::move(owLayer));
 
             std::wstring owShaders = mo2.overwriteDir + L"\\Shaders";

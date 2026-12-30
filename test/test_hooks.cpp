@@ -293,6 +293,59 @@ int main() {
         std::printf("[PASS] Non-MO2 UI/Vortex fingerprint sensitivity\n");
     }
 
+    // Phase 3f: Optional DeepModScan (shallow vs deep multi-threaded)
+    {
+        const std::wstring mo2Deep = sandbox + L"\\MO2Deep";
+        const std::wstring modsDir = mo2Deep + L"\\mods";
+        const std::wstring profDir = mo2Deep + L"\\profiles\\Default";
+        const std::wstring modADir = modsDir + L"\\ModA\\interface\\skyui\\sub";
+        const std::wstring modBDir = modsDir + L"\\ModB\\meshes\\a\\b\\c\\d\\e\\f\\g";
+        sfs::EnsureDirectoryTree(modADir);
+        sfs::EnsureDirectoryTree(modBDir);
+        sfs::EnsureDirectoryTree(profDir);
+        CreateTextFile(modADir + L"\\item.swf", "swf");
+        CreateTextFile(modBDir + L"\\deep.nif", "nif");
+        CreateTextFile(mo2Deep + L"\\ModOrganizer.ini",
+            "[General]\n"
+            "selected_profile=Default\n"
+            "[Settings]\n"
+            "mod_directory=%BASE_DIR%/mods\n");
+        CreateTextFile(profDir + L"\\modlist.txt", "+ModB\n+ModA\n");
+
+        auto findLayerFp = [](const sfs::FingerprintResult& fp, const std::wstring& key) -> sfs::Hash128 {
+            for (const auto& l : fp.layers) {
+                if (l.key == key) return l.layerFp;
+            }
+            assert(false && "Expected layer key missing");
+            return {};
+        };
+
+        std::wstring oldMo2 = sfs::g_cfg.mo2Root;
+        bool oldDeep        = sfs::g_cfg.deepModScan;
+        sfs::g_cfg.mo2Root  = mo2Deep;
+
+        sfs::g_cfg.deepModScan = false;
+        auto fpShallow1 = sfs::ComputeEnvironmentFingerprints();
+        CreateTextFile(modADir + L"\\new_file.swf", "swf2");
+        auto fpShallow2 = sfs::ComputeEnvironmentFingerprints();
+        assert(findLayerFp(fpShallow1, L"mod:ModA") == findLayerFp(fpShallow2, L"mod:ModA"));
+
+        sfs::g_cfg.deepModScan = true;
+        auto fpDeep1 = sfs::ComputeEnvironmentFingerprints();
+        assert(findLayerFp(fpDeep1, L"mod:ModA") != findLayerFp(fpShallow1, L"mod:ModA"));
+        assert(findLayerFp(fpDeep1, L"mod:ModB") != findLayerFp(fpShallow1, L"mod:ModB"));
+
+        CreateTextFile(modADir + L"\\another.swf", "swf3");
+        CreateTextFile(modBDir + L"\\deep2.nif", "nif2");
+        auto fpDeep2 = sfs::ComputeEnvironmentFingerprints();
+        assert(findLayerFp(fpDeep1, L"mod:ModA") != findLayerFp(fpDeep2, L"mod:ModA"));
+        assert(findLayerFp(fpDeep1, L"mod:ModB") != findLayerFp(fpDeep2, L"mod:ModB"));
+
+        sfs::g_cfg.mo2Root     = oldMo2;
+        sfs::g_cfg.deepModScan = oldDeep;
+        std::printf("[PASS] DeepModScan shallow vs deep multi-threaded\n");
+    }
+
     // Phase 4 (optional): Benchmark against a real MO2 setup when env vars are provided
     const std::wstring envMo2  = GetEnvW(L"SFS_TEST_MO2_ROOT");
     const std::wstring envGame = GetEnvW(L"SFS_TEST_GAME_DIR");

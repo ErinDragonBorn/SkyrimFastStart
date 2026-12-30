@@ -23,6 +23,7 @@ namespace sfs {
 struct Config {
     bool         enableDirCache{ true };
     bool         enableShaderCache{ true };
+    bool         deepModScan{ false };
     bool         forceRebuild{ false };
     bool         disableDirCacheAtDataLoaded{ true };
     std::wstring cacheDir;  // Empty -> %LOCALAPPDATA%\SkyrimFastStart
@@ -212,6 +213,7 @@ inline void LoadConfigFromIni(const std::wstring& iniPath) {
 
     g_cfg.enableDirCache              = readBool(L"General", L"EnableDirCache", true);
     g_cfg.enableShaderCache           = readBool(L"General", L"EnableShaderCache", true);
+    g_cfg.deepModScan                 = readBool(L"General", L"DeepModScan", false);
     g_cfg.forceRebuild                = readBool(L"General", L"ForceRebuild", false);
     g_cfg.disableDirCacheAtDataLoaded = readBool(L"General", L"DisableDirCacheAtDataLoaded", true);
     g_cfg.logLevel                    = static_cast<int>(GetPrivateProfileIntW(L"General", L"LogLevel", 1, iniPath.c_str()));
