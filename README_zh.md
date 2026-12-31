@@ -27,11 +27,11 @@
 - **兼容游戏版本：** **Skyrim SE（1.5.97）、AE（1.6.x & 1.7.x）与 VR**。
 - **前置：** **SKSE64**（VR 版为 **SKSEVR**）。
 - **可选：** Engine Fixes。
-- **管理器：** 自动识别 MO2 **便携版**、**全局版**（`%LOCALAPPDATA%\ModOrganizer\`）及自定义 `mod_directory` / `overwrite_directory` / `profiles_directory`（支持中文路径与文件名）；Vortex 或手动安装自动降级为单快照模式。
+- **管理器：** 自动识别 MO2 **便携版**、**全局版**（`%LOCALAPPDATA%\ModOrganizer\`）及自定义 `mod_directory` / `overwrite_directory` / `profiles_directory`（支持中文路径与文件名）；Vortex / NMM / Wrye Bash 或手动安装自动启用多线程单快照模式（变动后约 1–3 秒重建）。
 
 ## 安装&使用
 
-1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.4.zip`，作为普通 MOD 安装并启用。
+1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.5.zip`，作为普通 MOD 安装并启用。
 2. 启动两次游戏：第 1 次建立缓存，第 2 次启动后能更快加载启动速度。
 
 ## 配置说明

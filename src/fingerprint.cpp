@@ -332,7 +332,20 @@ bool HashFileStat(Hasher128& h, const std::wstring& path) {
     return false;
 }
 
-void HashDirRecursiveStats(Hasher128& h, const std::wstring& dir, int maxDepth, std::uint32_t& fileCount) {
+bool IsIgnoredInterfaceRuntimeFile(const std::wstring& name) noexcept {
+    static constexpr const wchar_t* kIgnoredExts[] = {
+        L".json", L".ini", L".cfg", L".txt", L".log", L".bak", L".tmp"
+    };
+    const auto dot = name.find_last_of(L'.');
+    if (dot == std::wstring::npos) return false;
+    const wchar_t* ext = name.c_str() + dot;
+    for (const wchar_t* ig : kIgnoredExts) {
+        if (_wcsicmp(ext, ig) == 0) return true;
+    }
+    return false;
+}
+
+void HashDirRecursiveStats(Hasher128& h, const std::wstring& dir, int maxDepth, std::uint32_t& fileCount, bool ignoreRuntimeConfigs = false) {
     if (maxDepth < 0) return;
     std::wstring pat = dir + L"\\*";
     WIN32_FIND_DATAW fd{};
@@ -361,15 +374,26 @@ void HashDirRecursiveStats(Hasher128& h, const std::wstring& dir, int maxDepth, 
     });
 
     for (const auto& e : entries) {
-        h.UpdateWStr(e.name);
-        h.UpdatePod(e.attrs);
-        h.UpdatePod(e.mtime.dwLowDateTime);
-        h.UpdatePod(e.mtime.dwHighDateTime);
-        h.UpdatePod(e.szLo);
-        h.UpdatePod(e.szHi);
         if (e.attrs & FILE_ATTRIBUTE_DIRECTORY) {
-            HashDirRecursiveStats(h, dir + L"\\" + e.name, maxDepth - 1, fileCount);
+            h.UpdateWStr(e.name);
+            h.UpdatePod(e.attrs);
+            if (!ignoreRuntimeConfigs) {
+                h.UpdatePod(e.mtime.dwLowDateTime);
+                h.UpdatePod(e.mtime.dwHighDateTime);
+                h.UpdatePod(e.szLo);
+                h.UpdatePod(e.szHi);
+            }
+            HashDirRecursiveStats(h, dir + L"\\" + e.name, maxDepth - 1, fileCount, ignoreRuntimeConfigs);
         } else {
+            if (ignoreRuntimeConfigs && IsIgnoredInterfaceRuntimeFile(e.name)) {
+                continue;
+            }
+            h.UpdateWStr(e.name);
+            h.UpdatePod(e.attrs);
+            h.UpdatePod(e.mtime.dwLowDateTime);
+            h.UpdatePod(e.mtime.dwHighDateTime);
+            h.UpdatePod(e.szLo);
+            h.UpdatePod(e.szHi);
             ++fileCount;
         }
     }
@@ -391,6 +415,20 @@ bool ReadWholeFileBytes(const std::wstring& path, std::vector<std::uint8_t>& out
     if (!ok || read != out.size()) {
         out.clear();
         return false;
+    }
+    return true;
+}
+
+bool HashFileContent(Hasher128& h, const std::wstring& path) {
+    std::vector<std::uint8_t> bytes;
+    if (!ReadWholeFileBytes(path, bytes)) {
+        return false;
+    }
+    h.UpdateWStr(path);
+    const std::uint64_t sz = static_cast<std::uint64_t>(bytes.size());
+    h.UpdatePod(sz);
+    if (!bytes.empty()) {
+        h.Update(bytes.data(), bytes.size());
     }
     return true;
 }
@@ -555,7 +593,7 @@ FingerprintResult ComputeEnvironmentFingerprints() {
             HashFileStat(shdH, mo2.overwriteDir + L"\\SKSE\\Plugins\\CommunityShaders\\SettingsUser.json");
         }
     } else {
-        // Non-MO2 fallback (Vortex / manual installs)
+        // Non-MO2 fallback (Vortex / NMM / Wrye Bash / manual installs)
         if (!underUsvfs) {
             HashFileStat(dirH, vanillaData + L"\\vortex.deployment.json");
             HashFileStat(dirH, vanillaData + L"\\__folder_managed_by_vortex");
@@ -565,19 +603,27 @@ FingerprintResult ComputeEnvironmentFingerprints() {
                 const wchar_t* gameSub = IsRunningSkyrimVR() ? L"\\Skyrim VR" : L"\\Skyrim Special Edition";
                 std::wstring pluginsDir = std::wstring(localApp) + gameSub;
                 CoTaskMemFree(localApp);
-                HashFileStat(dirH, pluginsDir + L"\\plugins.txt");
-                HashFileStat(dirH, pluginsDir + L"\\loadorder.txt");
+                HashFileContent(dirH, pluginsDir + L"\\plugins.txt");
+                HashFileContent(dirH, pluginsDir + L"\\loadorder.txt");
+            }
+
+            if (g_cfg.deepModScan) {
+                const std::uint8_t deepTag = 1;
+                dirH.UpdatePod(deepTag);
             }
 
             std::uint32_t dummyFiles = 0;
             for (const wchar_t* r : kAssetRoots) {
                 std::wstring sub = vanillaData + L"\\" + r;
-                if (HashFileStat(dirH, sub)) {
-                    if (_wcsicmp(r, L"interface") == 0) {
-                        HashDirRecursiveStats(dirH, sub, 4, dummyFiles);
-                    } else {
-                        HashDirRecursiveStats(dirH, sub, 1, dummyFiles);
+                if (_wcsicmp(r, L"interface") == 0) {
+                    DWORD subAttr = GetFileAttributesW(sub.c_str());
+                    if (subAttr != INVALID_FILE_ATTRIBUTES && (subAttr & FILE_ATTRIBUTE_DIRECTORY)) {
+                        dirH.UpdateWStr(sub);
+                        dirH.UpdatePod(subAttr);
+                        HashDirRecursiveStats(dirH, sub, g_cfg.deepModScan ? 32 : 4, dummyFiles, true);
                     }
+                } else if (HashFileStat(dirH, sub)) {
+                    HashDirRecursiveStats(dirH, sub, g_cfg.deepModScan ? 32 : 1, dummyFiles, false);
                 }
             }
         }

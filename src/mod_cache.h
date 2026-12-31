@@ -36,4 +36,12 @@ bool BootstrapVanillaCardFromRecordedTable(
     const FingerprintResult& fp,
     const DirTable&          recordedTable);
 
+// Fast multi-threaded active scan of <dataDir>\<kAssetRoots> for non-MO2 installs
+// (Vortex / NMM / Wrye Bash / manual), enabling immediate REPLAY MODE on launch #1
+// and after mod changes without waiting for Skyrim to walk Data\ single-threaded.
+bool BuildDirectDataDirTable(
+    const std::wstring&              dataDir,
+    std::shared_ptr<const DirTable>& outTable,
+    std::uint64_t&                   outScanMs);
+
 } // namespace sfs

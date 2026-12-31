@@ -27,11 +27,11 @@ Instead of dumping your whole load order into one fragile cache, SkyrimFastStart
 - **Supported Versions:** **Skyrim SE (1.5.97), AE (1.6.x & 1.7.x), and VR**.
 - **Requirement:** **SKSE64** (or **SKSEVR** for Skyrim VR).
 - **Optional:** Engine Fixes.
-- **Mod Managers:** Auto-detects MO2 **portable**, **global** (`%LOCALAPPDATA%\ModOrganizer\`), and custom `mod_directory` / `overwrite_directory` / `profiles_directory` paths (supports Chinese / non-ASCII paths and filenames). Vortex / manual installs automatically fall back to a single snapshot cache.
+- **Mod Managers:** Auto-detects MO2 **portable**, **global** (`%LOCALAPPDATA%\ModOrganizer\`), and custom `mod_directory` / `overwrite_directory` / `profiles_directory` paths (supports Chinese / non-ASCII paths and filenames). Vortex / NMM / Wrye Bash / manual installs automatically use a fast multi-threaded snapshot cache (~1–3s rebuild on mod changes).
 
 ## Installation & Usage
 
-1. Download `SkyrimFastStart_v1.0.4.zip` from [Releases](../../releases) and install it as a regular mod.
+1. Download `SkyrimFastStart_v1.0.5.zip` from [Releases](../../releases) and install it as a regular mod.
 2. Launch Skyrim twice — launch #1 builds the cache, launch #2 starts up faster.
 
 ## Configuration

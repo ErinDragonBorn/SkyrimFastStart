@@ -346,6 +346,46 @@ int main() {
         std::printf("[PASS] DeepModScan shallow vs deep multi-threaded\n");
     }
 
+    // Phase 3g: Non-MO2 runtime config ignore + active multi-threaded snapshot build
+    {
+        std::wstring oldMo2   = sfs::g_cfg.mo2Root;
+        std::wstring oldCache = sfs::g_cacheDir;
+        sfs::g_cfg.mo2Root.clear();
+        sfs::g_cacheDir = sandbox + L"\\NonMo2Cache";
+        sfs::EnsureDirectoryTree(sfs::g_cacheDir);
+        sfs::EnsureDirectoryTree(gameDir + L"Data\\textures\\sub");
+        sfs::EnsureDirectoryTree(gameDir + L"Data\\meshes\\sub");
+        sfs::EnsureDirectoryTree(gameDir + L"Data\\interface\\exported");
+        sfs::EnsureDirectoryTree(gameDir + L"Data\\scripts");
+        CreateTextFile(gameDir + L"Data\\textures\\sub\\a.dds", "dds");
+        CreateTextFile(gameDir + L"Data\\meshes\\sub\\a.nif", "nif");
+        CreateTextFile(gameDir + L"Data\\scripts\\a.pex", "pex");
+
+        // Prime NTFS directory entry timestamps before taking baseline fingerprint
+        (void)sfs::ComputeEnvironmentFingerprints();
+        Sleep(25);
+        auto nfpA = sfs::ComputeEnvironmentFingerprints();
+        CreateTextFile(gameDir + L"Data\\interface\\exported\\settings.json", "{\"a\":1}");
+        CreateTextFile(gameDir + L"Data\\interface\\exported\\mod.ini", "[a]\nb=1\n");
+        CreateTextFile(gameDir + L"Data\\interface\\exported\\debug.log", "log");
+        CreateTextFile(gameDir + L"Data\\interface\\exported\\notes.txt", "txt");
+        auto nfpB = sfs::ComputeEnvironmentFingerprints();
+        assert(nfpA.dirFingerprint == nfpB.dirFingerprint);
+
+        // Clean cache -> InitDirCacheV2 should actively scan on launch #1 and enter REPLAY MODE immediately
+        assert(sfs::InitDirCacheV2(nfpB, false));
+        auto st = sfs::GetDirCacheStats();
+        assert(st.loadedFromDisk);
+        assert(st.cachedDirCount >= 4);
+        assert(GetFileAttributesW((sfs::g_cacheDir + L"\\SkyrimFastStart_DirCache.bin").c_str()) != INVALID_FILE_ATTRIBUTES);
+        sfs::DeactivateDirCache();
+
+        sfs::g_cfg.mo2Root = oldMo2;
+        sfs::g_cacheDir    = oldCache;
+        std::printf("[PASS] Non-MO2 runtime config ignore & active multi-threaded scan (dirs=%u)\n",
+                    static_cast<unsigned>(st.cachedDirCount));
+    }
+
     // Phase 4 (optional): Benchmark against a real MO2 setup when env vars are provided
     const std::wstring envMo2  = GetEnvW(L"SFS_TEST_MO2_ROOT");
     const std::wstring envGame = GetEnvW(L"SFS_TEST_GAME_DIR");

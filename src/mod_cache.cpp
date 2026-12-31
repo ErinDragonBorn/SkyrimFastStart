@@ -573,4 +573,163 @@ bool BootstrapVanillaCardFromRecordedTable(
     return true;
 }
 
+bool BuildDirectDataDirTable(
+    const std::wstring&              dataDir,
+    std::shared_ptr<const DirTable>& outTable,
+    std::uint64_t&                   outScanMs)
+{
+    outTable.reset();
+    outScanMs = 0;
+    const std::uint64_t t0 = NowMs();
+
+    struct WorkItem {
+        std::wstring realDir;
+        std::wstring relDir;
+    };
+
+    std::vector<CardDir>  rootDirs;
+    std::vector<WorkItem> workItems;
+    rootDirs.reserve(8);
+    workItems.reserve(64);
+
+    for (const wchar_t* root : kAssetRoots) {
+        std::wstring realRoot = dataDir + L"\\" + root;
+        DWORD attr = GetFileAttributesW(realRoot.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            continue;
+        }
+
+        std::wstring pat = realRoot + L"\\*";
+        WIN32_FIND_DATAW fd{};
+        HANDLE fh = FindFirstFileExW(pat.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+        if (fh == INVALID_HANDLE_VALUE) {
+            continue;
+        }
+
+        CardDir cd;
+        cd.relDir = root;
+        cd.entries.reserve(32);
+
+        do {
+            const wchar_t* nm = fd.cFileName;
+            if (nm[0] == L'.' && (nm[1] == L'\0' || (nm[1] == L'.' && nm[2] == L'\0'))) {
+                continue;
+            }
+            const std::size_t nlen = std::wcslen(nm);
+            if (EndsWithMohidden(nm, nlen)) {
+                continue;
+            }
+
+            CachedEntry e{};
+            e.dwFileAttributes = fd.dwFileAttributes;
+            e.ftCreationTime   = fd.ftCreationTime;
+            e.ftLastAccessTime = fd.ftLastAccessTime;
+            e.ftLastWriteTime  = fd.ftLastWriteTime;
+            e.nFileSizeHigh    = fd.nFileSizeHigh;
+            e.nFileSizeLow     = fd.nFileSizeLow;
+            e.dwReserved0      = fd.dwReserved0;
+            e.name.assign(nm, nlen);
+            e.altName = fd.cAlternateFileName;
+            e.nameLower.reserve(nlen);
+            for (wchar_t c : e.name) e.nameLower.push_back(FastLowerW(c));
+
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                workItems.push_back(WorkItem{
+                    realRoot + L"\\" + e.name,
+                    cd.relDir + L"\\" + e.nameLower
+                });
+            }
+            cd.entries.push_back(std::move(e));
+        } while (FindNextFileW(fh, &fd));
+        FindClose(fh);
+
+        rootDirs.push_back(std::move(cd));
+    }
+
+    if (rootDirs.empty()) {
+        return false;
+    }
+
+    std::vector<ModCardData> threadCards;
+    if (!workItems.empty()) {
+        unsigned int hw = std::thread::hardware_concurrency();
+        const std::size_t numThreads = std::min<std::size_t>(
+            workItems.size(),
+            std::min<std::size_t>(8u, std::max<std::size_t>(2u, hw == 0 ? 4u : hw)));
+        threadCards.resize(numThreads);
+        std::atomic<std::size_t> nextIdx{ 0 };
+
+        auto worker = [&](std::size_t tid) {
+            ModCardData& localCard = threadCards[tid];
+            for (;;) {
+                const std::size_t i = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                if (i >= workItems.size()) break;
+                ScanLayerDirRecursive(workItems[i].realDir, workItems[i].relDir, localCard, 1);
+            }
+        };
+
+        std::vector<std::thread> threads;
+        threads.reserve(numThreads);
+        for (std::size_t t = 0; t < numThreads; ++t) {
+            threads.emplace_back(worker, t);
+        }
+        for (auto& th : threads) {
+            th.join();
+        }
+    }
+
+    auto merged = std::make_shared<DirTable>();
+    std::size_t estDirs = rootDirs.size();
+    for (const auto& tc : threadCards) estDirs += tc.dirs.size();
+    merged->dirs.reserve(estDirs + 64);
+
+    auto insertCardDir = [&](CardDir& cd) {
+        auto [it, inserted] = merged->dirs.emplace(std::move(cd.relDir), CachedDir{});
+        CachedDir& dst = it->second;
+        if (inserted) {
+            dst.entries.reserve(cd.entries.size() + 2);
+            dst.indexByLower.reserve(cd.entries.size() + 4);
+            dst.entries.push_back(MakeDotEntry(L"."));
+            dst.indexByLower.emplace(L".", 0u);
+            dst.entries.push_back(MakeDotEntry(L".."));
+            dst.indexByLower.emplace(L"..", 1u);
+        }
+        for (auto& e : cd.entries) {
+            auto eit = dst.indexByLower.find(e.nameLower);
+            if (eit != dst.indexByLower.end()) {
+                dst.entries[eit->second] = std::move(e);
+            } else {
+                const std::uint32_t idx = static_cast<std::uint32_t>(dst.entries.size());
+                std::wstring keyLower = e.nameLower;
+                dst.entries.push_back(std::move(e));
+                dst.indexByLower.emplace(std::move(keyLower), idx);
+            }
+        }
+    };
+
+    for (auto& cd : rootDirs) {
+        insertCardDir(cd);
+    }
+    for (auto& tc : threadCards) {
+        for (auto& cd : tc.dirs) {
+            insertCardDir(cd);
+        }
+        tc.dirs.clear();
+        tc.dirs.shrink_to_fit();
+    }
+
+    std::uint32_t totalEnt = 0;
+    for (const auto& kv : merged->dirs) {
+        totalEnt += static_cast<std::uint32_t>(kv.second.entries.size());
+    }
+    merged->totalEntries = totalEnt;
+
+    outScanMs = NowMs() - t0;
+    if (merged->dirs.empty()) {
+        return false;
+    }
+    outTable = std::move(merged);
+    return true;
+}
+
 } // namespace sfs

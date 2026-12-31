@@ -1424,7 +1424,45 @@ bool InitDirCacheV2(const FingerprintResult& fp, bool forceRebuild, IncrementalB
         return false;
     }
 
-    // 3. Fallback: v1.0 passive record mode (non-MO2 or vanilla.card missing under USVFS)
+    // 2.5 Non-MO2 fast path (Vortex / NMM / Wrye Bash / manual):
+    //     Try loading an existing valid snapshot first; if missing/stale, actively scan Data\
+    //     on up to 8 threads, save immediately, and enter REPLAY MODE on the very first launch!
+    if (!fp.underUsvfs && fp.detectedMo2Root.empty()) {
+        if (!forceRebuild) {
+            std::shared_ptr<const DirTable> loaded;
+            if (LoadDirCacheFromDisk(g_dirCacheFilePath, fp.dirFingerprint, loaded)) {
+                AcquireSRWLockExclusive(&g_frozenLock);
+                g_frozenTable = loaded;
+                ReleaseSRWLockExclusive(&g_frozenLock);
+                g_replayMode = true;
+                SFS_LOG("[DirCache] Loaded disk snapshot in %llu ms (%u dirs, %u entries) -> REPLAY MODE",
+                        static_cast<unsigned long long>(g_loadMs),
+                        static_cast<unsigned>(loaded->dirs.size()),
+                        static_cast<unsigned>(loaded->totalEntries));
+                return InstallKernelbaseHooks();
+            }
+        } else {
+            SFS_LOG("[DirCache] ForceRebuild active -> non-MO2 active scan");
+        }
+
+        std::shared_ptr<const DirTable> builtTable;
+        std::uint64_t scanMs = 0;
+        if (BuildDirectDataDirTable(g_gameDir + L"Data", builtTable, scanMs)) {
+            SaveDirCacheToDisk(g_dirCacheFilePath, fp.dirFingerprint, *builtTable);
+            AcquireSRWLockExclusive(&g_frozenLock);
+            g_frozenTable = builtTable;
+            ReleaseSRWLockExclusive(&g_frozenLock);
+            g_replayMode = true;
+            SFS_LOG("[DirCache] Non-MO2 active scan complete in %llu ms (%u dirs, %u entries, saved in %llu ms) -> REPLAY MODE",
+                    static_cast<unsigned long long>(scanMs),
+                    static_cast<unsigned>(builtTable->dirs.size()),
+                    static_cast<unsigned>(builtTable->totalEntries),
+                    static_cast<unsigned long long>(g_saveMs));
+            return InstallKernelbaseHooks();
+        }
+    }
+
+    // 3. Fallback: v1.0 passive record mode (non-MO2 empty scan or vanilla.card missing under USVFS)
     SFS_LOG("[DirCache] Falling back to v1.0 passive RECORD MODE.");
     return InitDirCache(fp.dirFingerprint, forceRebuild);
 }
