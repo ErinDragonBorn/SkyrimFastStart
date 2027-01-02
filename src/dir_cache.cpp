@@ -1386,6 +1386,13 @@ bool InitDirCache(const Hash128& envFingerprint, bool forceRebuild) {
 }
 
 bool InitDirCacheV2(const FingerprintResult& fp, bool forceRebuild, IncrementalBuildStats* outStats) {
+    if (fp.unsafeToCache) {
+        g_replayMode = false;
+        g_dirty      = false;
+        SFS_LOG("[DirCache] WARN: Unsafe MO2/USVFS state (modlist.txt unavailable); DirCache bypassed for this launch to prevent stale cache.");
+        return false;
+    }
+
     if (!InitHandlePool()) {
         SFS_LOG("[DirCache] ERROR: VirtualAlloc handle pool failed.");
         return false;
@@ -1468,6 +1475,7 @@ bool InitDirCacheV2(const FingerprintResult& fp, bool forceRebuild, IncrementalB
 }
 
 bool FlushDirCacheToDisk(const FingerprintResult* fp) {
+    if (fp && fp->unsafeToCache) return false;
     if (g_replayMode || !g_dirty) return false;
 
     ReentrancyGuard guard;
@@ -1485,7 +1493,7 @@ bool FlushDirCacheToDisk(const FingerprintResult* fp) {
     ReleaseSRWLockShared(&g_recLock);
 
     // Zero-setup MO2 bootstrap: if vanilla.card doesn't exist yet, generate vanilla.card + mod cards directly!
-    if (fp && !fp->detectedMo2Root.empty() && !fp->layers.empty()) {
+    if (fp && fp->mo2ModlistLoaded && !fp->detectedMo2Root.empty() && !fp->layers.empty()) {
         std::wstring vanillaCardPath = g_cacheDir + L"\\ModCards\\vanilla.card";
         if (GetFileAttributesW(vanillaCardPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
             if (BootstrapVanillaCardFromRecordedTable(*fp, copy)) {

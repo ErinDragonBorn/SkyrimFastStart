@@ -29,6 +29,8 @@ struct FingerprintResult {
     std::uint32_t             shaderFilesHashed{ 0 };
     std::uint64_t             elapsedMs{ 0 };
     bool                      underUsvfs{ false };
+    bool                      mo2ModlistLoaded{ false };
+    bool                      unsafeToCache{ false };
 };
 
 // Computes per-layer fingerprints and decoupled shader fingerprint directly on NVMe.

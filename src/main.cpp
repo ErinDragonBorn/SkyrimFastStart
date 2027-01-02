@@ -76,7 +76,7 @@ struct SKSEMessagingInterface {
 };
 
 constexpr std::uint32_t kInterface_Messaging = 5;
-constexpr std::uint32_t kPluginVersion       = 0x01000600u; // v1.0.6
+constexpr std::uint32_t kPluginVersion       = 0x01000700u; // v1.0.7
 
 HMODULE                g_hModule{ nullptr };
 std::atomic<bool>      g_preloaded{ false };
@@ -108,7 +108,7 @@ void DoPreloadInit(const char* caller) {
     g_forceRebuildEffective = sfs::g_cfg.forceRebuild;
 
     SFS_LOG("============================================================");
-    SFS_LOG("SkyrimFastStart v1.0.6 initializing via %s", caller);
+    SFS_LOG("SkyrimFastStart v1.0.7 initializing via %s", caller);
     SFS_LOG("GameDir  : %s", sfs::WideToUtf8(sfs::g_gameDir).c_str());
     SFS_LOG("CacheDir : %s", sfs::WideToUtf8(sfs::g_cacheDir).c_str());
     {
@@ -130,12 +130,14 @@ void DoPreloadInit(const char* caller) {
     if (!EnsureMinHookInit()) return;
 
     g_fp = sfs::ComputeEnvironmentFingerprints();
-    SFS_LOG("[Fingerprint] Computed in %llu ms | MO2Root=%s | Profile=%s | Mods=%u | Layers=%zu | ShaderFiles=%u",
+    SFS_LOG("[Fingerprint] Computed in %llu ms | MO2Root=%s | Profile=%s | Mods=%u | Layers=%zu | ModlistLoaded=%d | UnsafeToCache=%d | ShaderFiles=%u",
             static_cast<unsigned long long>(g_fp.elapsedMs),
             g_fp.detectedMo2Root.empty() ? "<none>" : sfs::WideToUtf8(g_fp.detectedMo2Root).c_str(),
             g_fp.detectedProfile.empty() ? "<none>" : sfs::WideToUtf8(g_fp.detectedProfile).c_str(),
             static_cast<unsigned>(g_fp.enabledModsChecked),
             g_fp.layers.size(),
+            g_fp.mo2ModlistLoaded ? 1 : 0,
+            g_fp.unsafeToCache ? 1 : 0,
             static_cast<unsigned>(g_fp.shaderFilesHashed));
     if (!g_fp.detectedMo2Root.empty()) {
         SFS_LOG("[Fingerprint] ModsDir=%s | OverwriteDir=%s | ProfilesDir=%s",
@@ -183,6 +185,10 @@ void OnSKSEMessage(SKSEMessagingInterface::Message* msg) {
         }
         if (sfs::g_cfg.enableShaderCache) {
             sfs::LogShaderCacheSummary();
+        }
+        if (g_forceRebuildEffective) {
+            sfs::ResetForceRebuildInIni();
+            g_forceRebuildEffective = false;
         }
     }
 }

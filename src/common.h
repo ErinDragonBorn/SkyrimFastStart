@@ -39,6 +39,7 @@ inline std::wstring g_gameDirLower;   // e.g. f:\steamlibrary\...\skyrim special
 inline std::wstring g_dataDirLower;   // e.g. f:\steamlibrary\...\skyrim special edition\data\ (with trailing \)
 inline std::wstring g_cacheDir;       // resolved directory for DirCache & ShaderCache (no trailing \)
 inline std::wstring g_logPath;
+inline std::wstring g_iniPath;
 inline std::mutex   g_logMutex;
 inline std::uint64_t g_startTickMs{ 0 };
 inline HMODULE      g_selfModule{ nullptr };
@@ -346,6 +347,36 @@ inline void LoadConfigFromIni(const std::wstring& iniPath) {
     EnsureDirectoryTree(g_cacheDir);
 }
 
+inline std::wstring ResolveRealFilePath(const std::wstring& path) {
+    if (path.empty()) return path;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return path;
+
+    wchar_t finalBuf[1024]{};
+    DWORD fn = GetFinalPathNameByHandleW(h, finalBuf, 1024, FILE_NAME_NORMALIZED);
+    CloseHandle(h);
+    if (fn == 0 || fn >= 1024) return path;
+
+    std::wstring realPath(finalBuf, fn);
+    if (realPath.rfind(L"\\\\?\\", 0) == 0) {
+        realPath.erase(0, 4);
+    }
+    return realPath;
+}
+
+inline bool ResetForceRebuildInIni() {
+    if (g_iniPath.empty()) return false;
+    BOOL ok = WritePrivateProfileStringW(L"General", L"ForceRebuild", L"0", g_iniPath.c_str());
+    if (ok) {
+        SFS_LOG("[Config] ForceRebuild automatically reset to 0 in %s", WideToUtf8(g_iniPath).c_str());
+        return true;
+    }
+    SFS_LOG("[Config] WARN: Failed to reset ForceRebuild to 0 in %s (err=%lu)",
+            WideToUtf8(g_iniPath).c_str(), static_cast<unsigned long>(GetLastError()));
+    return false;
+}
+
 inline void InitPaths(HMODULE selfMod) {
     g_selfModule = selfMod;
     wchar_t exeBuf[MAX_PATH]{};
@@ -372,6 +403,7 @@ inline void InitPaths(HMODULE selfMod) {
     if (iniPath.empty()) {
         iniPath = g_gameDir + L"Data\\SKSE\\Plugins\\SkyrimFastStart.ini";
     }
+    g_iniPath = ResolveRealFilePath(iniPath);
     LoadConfigFromIni(iniPath);
     InitLogger();
 }

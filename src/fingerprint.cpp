@@ -49,6 +49,9 @@ std::wstring DecodeQtIniValue(std::string val) {
     while (!val.empty() && (val.back() == ' ' || val.back() == '\t')) val.pop_back();
 
     const std::string prefix = "@ByteArray(";
+    if (val.size() >= 2 && val.front() == '"' && val.back() == '"') {
+        val = val.substr(1, val.size() - 2);
+    }
     if (val.rfind(prefix, 0) == 0 && !val.empty() && val.back() == ')') {
         val = val.substr(prefix.size(), val.size() - prefix.size() - 1);
     }
@@ -523,6 +526,7 @@ FingerprintResult ComputeEnvironmentFingerprints() {
             std::wstring modlistPath = mo2.profilesDir + L"\\" + mo2.selectedProfile + L"\\modlist.txt";
             std::vector<std::uint8_t> modlistBytes;
             if (ReadWholeFileBytes(modlistPath, modlistBytes)) {
+                res.mo2ModlistLoaded = true;
                 std::string text(reinterpret_cast<const char*>(modlistBytes.data()), modlistBytes.size());
                 if (text.size() >= 3 &&
                     static_cast<unsigned char>(text[0]) == 0xEF &&
@@ -678,6 +682,11 @@ FingerprintResult ComputeEnvironmentFingerprints() {
             HashDirRecursiveStats(shdH, gameShaders, 6, res.shaderFilesHashed);
         }
         HashFileStat(shdH, g_gameDir + L"Data\\SKSE\\Plugins\\CommunityShaders\\SettingsUser.json");
+    }
+
+    if (underUsvfs && !res.mo2ModlistLoaded) {
+        res.unsafeToCache = true;
+        SFS_LOG("[Fingerprint] WARN: Running under MO2 USVFS, but modlist.txt could not be loaded; DirCache will be safely bypassed for this launch.");
     }
 
     // Ordered dirFingerprint captures additions, deletions, updates, AND reordering!

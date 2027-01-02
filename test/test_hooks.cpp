@@ -210,6 +210,7 @@ int main() {
 
         sfs::FingerprintResult bfp{};
         bfp.valid = true;
+        bfp.mo2ModlistLoaded = true;
         bfp.detectedMo2Root = bootSandbox;
         bfp.layers.push_back(sfs::ModLayerInfo{ L"vanilla", bootGameData, { 0x1111ULL, 0x2222ULL }, true, false });
         bfp.layers.push_back(sfs::ModLayerInfo{ L"mod:ModA", bootModDir, { 0x3333ULL, 0x4444ULL }, false, false });
@@ -241,15 +242,26 @@ int main() {
         std::printf("[PASS] Auto-Bootstrap vanilla.card isolation & missing-root supplement\n");
     }
 
-    // Phase 3c: Undetected-MO2 safety guard (must skip DirCache instead of loading stale snapshot)
+    // Phase 3c: Undetected-MO2 & unreadable-modlist safety guards
     {
         sfs::FingerprintResult badFp{};
         badFp.valid = true;
         badFp.underUsvfs = true;
+        badFp.unsafeToCache = true;
         badFp.detectedMo2Root.clear();
         assert(!sfs::InitDirCacheV2(badFp, false));
         assert(!sfs::GetDirCacheStats().loadedFromDisk);
-        std::printf("[PASS] Undetected-MO2 safety guard\n");
+
+        sfs::FingerprintResult badModlistFp{};
+        badModlistFp.valid = true;
+        badModlistFp.underUsvfs = true;
+        badModlistFp.detectedMo2Root = sandbox;
+        badModlistFp.mo2ModlistLoaded = false;
+        badModlistFp.unsafeToCache = true;
+        sfs::DirTable dummyTbl;
+        assert(!sfs::InitDirCacheV2(badModlistFp, false));
+        assert(!sfs::BootstrapVanillaCardFromRecordedTable(badModlistFp, dummyTbl));
+        std::printf("[PASS] Undetected-MO2 & unreadable-modlist safety guards\n");
     }
 
     // Phase 3d: Qt-quoted ModOrganizer.ini parsing
@@ -464,6 +476,71 @@ int main() {
         sfs::g_cfg.deepScanMods = oldCustom;
         sfs::g_cacheDir         = oldCache;
         std::printf("[PASS] Auto deep-scan output mods, UTF-8 DeepScanMods=, and non-MO2 OAR tracking\n");
+    }
+
+    // Phase 3i: v1.0.7 outer-quoted "@ByteArray(...)", ModCard v3 deep-subdir invalidation, and ForceRebuild auto-reset
+    {
+        const std::wstring v107Dir = sandbox + L"\\V107";
+        const std::wstring modsDir = v107Dir + L"\\mods";
+        const std::wstring profDir = v107Dir + L"\\profiles\\Profile Space";
+        const std::wstring modADir = modsDir + L"\\Mod A";
+        const std::wstring cache107 = v107Dir + L"\\Cache";
+        sfs::EnsureDirectoryTree(modADir + L"\\meshes\\sub1\\sub2");
+        sfs::EnsureDirectoryTree(profDir);
+        sfs::EnsureDirectoryTree(cache107);
+        CreateTextFile(modADir + L"\\meshes\\sub1\\sub2\\old.nif", "old");
+        CreateTextFile(profDir + L"\\modlist.txt", "+Mod A\n");
+        CreateTextFile(v107Dir + L"\\ModOrganizer.ini",
+            "[General]\n"
+            "selected_profile=\"@ByteArray(Profile Space)\"\n"
+            "[Settings]\n"
+            "mod_directory=\"%BASE_DIR%/mods\"\n");
+
+        std::wstring oldMo2   = sfs::g_cfg.mo2Root;
+        bool oldDeep          = sfs::g_cfg.deepModScan;
+        std::wstring oldCache = sfs::g_cacheDir;
+        std::wstring oldIni   = sfs::g_iniPath;
+
+        sfs::g_cfg.mo2Root     = v107Dir;
+        sfs::g_cfg.deepModScan = false;
+        sfs::g_cacheDir        = cache107;
+
+        auto fp1 = sfs::ComputeEnvironmentFingerprints();
+        assert(fp1.valid && fp1.mo2ModlistLoaded && !fp1.unsafeToCache);
+        assert(fp1.detectedProfile == L"Profile Space");
+        assert(fp1.enabledModsChecked == 1);
+
+        sfs::IncrementalBuildStats st1{};
+        std::shared_ptr<const sfs::DirTable> tbl1;
+        assert(sfs::BuildMergedDirTableIncremental(fp1, true, tbl1, st1));
+        assert(tbl1->dirs.count(L"meshes\\sub1\\sub2") &&
+               tbl1->dirs.at(L"meshes\\sub1\\sub2").indexByLower.count(L"old.nif"));
+        tbl1.reset();
+
+        Sleep(30);
+        CreateTextFile(modADir + L"\\meshes\\sub1\\sub2\\new.nif", "new");
+        auto fp2 = sfs::ComputeEnvironmentFingerprints();
+        sfs::IncrementalBuildStats st2{};
+        std::shared_ptr<const sfs::DirTable> tbl2;
+        assert(sfs::BuildMergedDirTableIncremental(fp2, false, tbl2, st2));
+        assert(st2.cardsRebuilt == 1);
+        assert(tbl2->dirs.count(L"meshes\\sub1\\sub2") &&
+               tbl2->dirs.at(L"meshes\\sub1\\sub2").indexByLower.count(L"new.nif"));
+        tbl2.reset();
+
+        const std::wstring testIni = v107Dir + L"\\SkyrimFastStart.ini";
+        CreateTextFile(testIni, "[General]\r\nEnableDirCache=1\r\nForceRebuild=1\r\nLogLevel=2\r\n");
+        sfs::g_iniPath = testIni;
+        assert(sfs::ResetForceRebuildInIni());
+        assert(GetPrivateProfileIntW(L"General", L"ForceRebuild", 99, testIni.c_str()) == 0);
+        assert(GetPrivateProfileIntW(L"General", L"EnableDirCache", 0, testIni.c_str()) == 1);
+        assert(GetPrivateProfileIntW(L"General", L"LogLevel", 0, testIni.c_str()) == 2);
+
+        sfs::g_cfg.mo2Root     = oldMo2;
+        sfs::g_cfg.deepModScan = oldDeep;
+        sfs::g_cacheDir        = oldCache;
+        sfs::g_iniPath         = oldIni;
+        std::printf("[PASS] v1.0.7 outer-quoted @ByteArray, ModCard v3 deep-subdir invalidation & ForceRebuild auto-reset\n");
     }
 
     // Phase 4 (optional): Benchmark against a real MO2 setup when env vars are provided

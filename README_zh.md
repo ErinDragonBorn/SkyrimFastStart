@@ -17,7 +17,7 @@
 
 - **按 MOD 增量目录缓存（`ModCards`）** — 仅缓存 `textures`、`meshes`、`interface`、`music`、`sound`、`scripts`、`grass`、`strings` 的文件名清单（绝不缓存文件内容），同时加速游戏零散文件扫描与 Open Animation Replacer（OAR）。
   - **调换排序 / 取消勾选 / 切换 MO2 档案：** `0` 次重扫（内存重新叠顺序仅 ~0.1–0.3 秒）。
-  - **新增或更新 MOD：** **只重扫改动的那 1 个 MOD**，其余卡片全部复用。
+  - **新增或更新 MOD：** **只重扫改动的那 1 个 MOD**，其余卡片全部复用。每张卡片还会核对其记录的全部子文件夹修改时间（`ModCard v3`），即使在已有 MOD 的深层子目录增删文件，也会自动精准重扫那 1 个 MOD。
   - **首次启动自动初始化：** MO2 下自动生成 `vanilla.card` 与所有已启用 MOD 卡片。
   - **安全退场：** 进主菜单（`kDataLoaded`）后自动关闭目录缓存并释放内存，不碰 DLL、ESP/ESM/ESL、INI 与存档。
 - **解耦的着色器缓存（`ShaderCache`）** — 在 `d3dcompiler_47.dll` 层兜底缓存未自带硬盘缓存的 HLSL/D3D 特效编译结果。指纹仅绑定含 `Shaders\` 的画质 MOD，增删其他 MOD 不会误清缓存。
@@ -31,7 +31,7 @@
 
 ## 安装&使用
 
-1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.6.zip`，作为普通 MOD 安装并启用。
+1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.7.zip`，作为普通 MOD 安装并启用。
 2. 启动两次游戏：第 1 次建立缓存，第 2 次启动后能更快加载启动速度。
 
 ## 配置说明
@@ -45,7 +45,7 @@
 | `DisableDirCacheAtDataLoaded` | `1` | 进主菜单后关闭目录缓存（推荐 `1`） |
 | `DeepModScan` | `0` | 多线程深度递归扫描已启用 MO2 MOD 子文件夹，检测直接手改 MOD 内部文件（`0` 关/最快，`1` 开） |
 | `DeepScanMods` | *(留空)* | 仅限 MO2：逗号分隔的 MOD 文件夹关键词，即使 `DeepModScan=0` 也始终深层扫描（支持中文；已自动内置 `Output`/`BodySlide`/`Nemesis`/`Pandora`/`FNIS`/`Synthesis`/`DynDOLOD`/`xLODGen`） |
-| `ForceRebuild` | `0` | 设为 `1` 强制重建一次缓存 |
+| `ForceRebuild` | `0` | 设为 `1` 强制重建一次缓存（进入主菜单后自动重置回 `0`） |
 | `LogLevel` | `1` | `0` 关 / `1` 摘要 / `2` 详细 |
 | `CacheDir` | *(留空)* | 默认 `%LOCALAPPDATA%\SkyrimFastStart`，**切勿**设为 MO2 的 `overwrite` 或 `mods` 目录 |
 | `LogDir` | *(留空)* | 默认 SE/VR 各自 SKSE 日志目录；填 `overwrite` 输出至 MO2 `overwrite\SKSE\Plugins`，也可填自定义路径 |

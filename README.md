@@ -17,7 +17,7 @@ Instead of dumping your whole load order into one fragile cache, SkyrimFastStart
 
 - **Per-Mod Incremental Cache (`ModCards`)** — Stores filename listings (never file contents) for `textures`, `meshes`, `interface`, `music`, `sound`, `scripts`, `grass`, and `strings`, accelerating both Skyrim's loose-file scan and Open Animation Replacer (OAR).
   - **Reorder / disable / switch MO2 profiles:** `0` rescans (~0.1–0.3s in-memory re-merge).
-  - **Add or update a mod:** rescans **only that one mod**; every other cached card stays untouched.
+  - **Add or update a mod:** rescans **only that one mod**; every other cached card stays untouched. Each card also verifies all its recorded subdirectory timestamps (`ModCard v3`) so files added/removed deep inside an existing mod trigger an automatic single-mod rebuild.
   - **First launch auto-setup:** automatically builds `vanilla.card` and all enabled mod cards on MO2.
   - **Safe exit:** turns off the directory cache and frees memory once the main menu loads (`kDataLoaded`). Never touches DLLs, ESP/ESM/ESL files, INIs, or saves.
 - **Decoupled Shader Cache (`ShaderCache`)** — Disk-caches uncached HLSL/D3D shader compilations at the `d3dcompiler_47.dll` level. Only tracks mods with a `Shaders\` folder, so non-shader mod changes never wipe it.
@@ -31,7 +31,7 @@ Instead of dumping your whole load order into one fragile cache, SkyrimFastStart
 
 ## Installation & Usage
 
-1. Download `SkyrimFastStart_v1.0.6.zip` from [Releases](../../releases) and install it as a regular mod.
+1. Download `SkyrimFastStart_v1.0.7.zip` from [Releases](../../releases) and install it as a regular mod.
 2. Launch Skyrim twice — launch #1 builds the cache, launch #2 starts up faster.
 
 ## Configuration
@@ -45,7 +45,7 @@ Edit `SKSE\Plugins\SkyrimFastStart.ini` (defaults work out of the box):
 | `DisableDirCacheAtDataLoaded` | `1` | Disable directory cache at main menu (`1` recommended) |
 | `DeepModScan` | `0` | Multi-threaded deep scan of all enabled MO2 mod subfolders to detect manual in-place file edits (`0` off/fast, `1` on) |
 | `DeepScanMods` | *(empty)* | MO2 only: comma-separated mod folder keywords to always deep-scan even when `DeepModScan=0` (common output mods like `Output`, `BodySlide`, `Nemesis`, `Pandora`, `FNIS`, `Synthesis`, `DynDOLOD`, `xLODGen` are auto-detected) |
-| `ForceRebuild` | `0` | Set `1` to force a one-time full rebuild |
+| `ForceRebuild` | `0` | Set `1` to force a one-time full rebuild (automatically resets to `0` after loading into the main menu) |
 | `LogLevel` | `1` | `0` Off / `1` Summary / `2` Verbose |
 | `CacheDir` | *(empty)* | Defaults to `%LOCALAPPDATA%\SkyrimFastStart`. **Do not** point this at MO2 `overwrite` or `mods`. |
 | `LogDir` | *(empty)* | Defaults to SE/VR SKSE log folder. Set `overwrite` for MO2 `overwrite\SKSE\Plugins`, or any custom folder. |

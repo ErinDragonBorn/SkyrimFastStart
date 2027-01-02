@@ -14,7 +14,7 @@ namespace sfs {
 namespace {
 
 constexpr std::uint32_t kModCardMagic   = 0x434D4653u; // 'SFMC'
-constexpr std::uint32_t kModCardVersion = 2u;
+constexpr std::uint32_t kModCardVersion = 3u;
 
 #pragma pack(push, 1)
 struct ModCardHeader {
@@ -29,6 +29,7 @@ struct ModCardHeader {
 
 struct CardDir {
     std::wstring             relDir; // lowercase normalized, e.g. "meshes\\actors\\character"
+    FILETIME                 dirMtime{};
     std::vector<CachedEntry> entries;
 };
 
@@ -53,7 +54,13 @@ std::wstring BuildCardFilePath(const std::wstring& cardsRoot, const ModLayerInfo
     return cardsRoot + L"\\" + h.Final().ToWHex() + L".card";
 }
 
-bool LoadModCard(const std::wstring& path, const Hash128& expectedFp, bool acceptAnyFp, ModCardData& outCard) {
+bool LoadModCard(
+    const std::wstring& path,
+    const Hash128&      expectedFp,
+    bool                acceptAnyFp,
+    const std::wstring& layerRootPath,
+    ModCardData&        outCard)
+{
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
@@ -96,15 +103,18 @@ bool LoadModCard(const std::wstring& path, const Hash128& expectedFp, bool accep
     outCard.totalEntries = hdr.totalEntries;
 
     for (std::uint32_t d = 0; d < hdr.dirCount; ++d) {
-        if (ptr + 6 > end) return false;
+        if (ptr + 14 > end) return false;
         std::uint16_t dirLen = 0;
         std::uint32_t entCount = 0;
+        FILETIME dirMtime{};
         std::memcpy(&dirLen, ptr, 2); ptr += 2;
         std::memcpy(&entCount, ptr, 4); ptr += 4;
+        std::memcpy(&dirMtime, ptr, 8); ptr += 8;
         const std::size_t dirBytes = static_cast<std::size_t>(dirLen) * sizeof(wchar_t);
         if (ptr + dirBytes > end) return false;
 
         CardDir& cd = outCard.dirs[d];
+        cd.dirMtime = dirMtime;
         cd.relDir.assign(reinterpret_cast<const wchar_t*>(ptr), dirLen);
         ptr += dirBytes;
         cd.entries.resize(entCount);
@@ -136,6 +146,21 @@ bool LoadModCard(const std::wstring& path, const Hash128& expectedFp, bool accep
         }
     }
 
+    if (!acceptAnyFp && !layerRootPath.empty()) {
+        for (const auto& cd : outCard.dirs) {
+            std::wstring fullDir = layerRootPath + L"\\" + cd.relDir;
+            WIN32_FILE_ATTRIBUTE_DATA fad{};
+            if (!GetFileAttributesExW(fullDir.c_str(), GetFileExInfoStandard, &fad) ||
+                !(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                fad.ftLastWriteTime.dwLowDateTime != cd.dirMtime.dwLowDateTime ||
+                fad.ftLastWriteTime.dwHighDateTime != cd.dirMtime.dwHighDateTime) {
+                outCard.dirs.clear();
+                outCard.totalEntries = 0;
+                return false;
+            }
+        }
+    }
+
     return true;
 }
 
@@ -162,6 +187,7 @@ bool SaveModCardAtomic(const std::wstring& path, const Hash128& layerFp, const M
         const std::uint32_t entCount = static_cast<std::uint32_t>(cd.entries.size());
         appendBytes(&dirLen, 2);
         appendBytes(&entCount, 4);
+        appendBytes(&cd.dirMtime, 8);
         appendBytes(cd.relDir.data(), static_cast<std::size_t>(dirLen) * sizeof(wchar_t));
 
         for (const auto& e : cd.entries) {
@@ -222,6 +248,10 @@ void ScanLayerDirRecursive(
 
     CardDir cd;
     cd.relDir = relDir;
+    WIN32_FILE_ATTRIBUTE_DATA dirFad{};
+    if (GetFileAttributesExW(realDir.c_str(), GetFileExInfoStandard, &dirFad)) {
+        cd.dirMtime = dirFad.ftLastWriteTime;
+    }
     cd.entries.reserve(16);
 
     std::vector<std::pair<std::wstring, std::wstring>> subDirs;
@@ -294,6 +324,10 @@ bool BuildMergedDirTableIncremental(
 {
     outStats = IncrementalBuildStats{};
     outStats.totalLayers = static_cast<std::uint32_t>(fp.layers.size());
+    if (fp.unsafeToCache) {
+        SFS_LOG("[ModCache] WARN: Unsafe MO2/USVFS state; refusing incremental build.");
+        return false;
+    }
     if (fp.layers.empty()) return false;
 
     const std::wstring cardsRoot = g_cacheDir + L"\\ModCards";
@@ -325,16 +359,18 @@ bool BuildMergedDirTableIncremental(
 
             if (layer.isVanilla && underUsvfs) {
                 // Under MO2 USVFS, NEVER scan <GameDir>\Data directly (that would see virtual files!).
-                // Accept existing vanilla.card regardless of fp (USVFS alters Data stats).
-                if (LoadModCard(cardPath, layer.layerFp, true, loadedCards[i])) {
-                    reused.fetch_add(1, std::memory_order_relaxed);
-                } else {
+                // If ForceRebuild is requested or vanilla.card is missing/outdated (e.g. v2 format),
+                // remove it so passive record mode re-bootstraps a clean v3 vanilla.card.
+                if (forceRebuild || !LoadModCard(cardPath, layer.layerFp, true, L"", loadedCards[i])) {
+                    DeleteFileW(cardPath.c_str());
                     fatalVanillaMissing.store(true, std::memory_order_relaxed);
+                } else {
+                    reused.fetch_add(1, std::memory_order_relaxed);
                 }
                 continue;
             }
 
-            if (!forceRebuild && LoadModCard(cardPath, layer.layerFp, false, loadedCards[i])) {
+            if (!forceRebuild && LoadModCard(cardPath, layer.layerFp, false, layer.isVanilla ? L"" : layer.path, loadedCards[i])) {
                 reused.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
@@ -418,6 +454,10 @@ bool BootstrapVanillaCardFromRecordedTable(
     const FingerprintResult& fp,
     const DirTable&          recordedTable)
 {
+    if (fp.unsafeToCache || !fp.mo2ModlistLoaded) {
+        SFS_LOG("[ModCache] WARN: Refusing vanilla.card bootstrap because MO2 modlist.txt was not loaded.");
+        return false;
+    }
     if (fp.layers.empty()) return false;
 
     const std::wstring cardsRoot = g_cacheDir + L"\\ModCards";
@@ -444,7 +484,7 @@ bool BootstrapVanillaCardFromRecordedTable(
             if (layer.isVanilla) continue;
 
             const std::wstring cardPath = BuildCardFilePath(cardsRoot, layer);
-            if (!LoadModCard(cardPath, layer.layerFp, false, loadedCards[i])) {
+            if (!LoadModCard(cardPath, layer.layerFp, false, layer.path, loadedCards[i])) {
                 ScanLayerFromNvme(layer, loadedCards[i]);
                 SaveModCardAtomic(cardPath, layer.layerFp, loadedCards[i]);
             }
