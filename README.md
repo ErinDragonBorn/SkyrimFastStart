@@ -31,7 +31,7 @@ Instead of dumping your whole load order into one fragile cache, SkyrimFastStart
 
 ## Installation & Usage
 
-1. Download `SkyrimFastStart_v1.0.5.zip` from [Releases](../../releases) and install it as a regular mod.
+1. Download `SkyrimFastStart_v1.0.6.zip` from [Releases](../../releases) and install it as a regular mod.
 2. Launch Skyrim twice — launch #1 builds the cache, launch #2 starts up faster.
 
 ## Configuration
@@ -44,6 +44,7 @@ Edit `SKSE\Plugins\SkyrimFastStart.ini` (defaults work out of the box):
 | `EnableShaderCache` | `1` | Enable shader compilation disk cache (`1` / `0`) |
 | `DisableDirCacheAtDataLoaded` | `1` | Disable directory cache at main menu (`1` recommended) |
 | `DeepModScan` | `0` | Multi-threaded deep scan of all enabled MO2 mod subfolders to detect manual in-place file edits (`0` off/fast, `1` on) |
+| `DeepScanMods` | *(empty)* | MO2 only: comma-separated mod folder keywords to always deep-scan even when `DeepModScan=0` (common output mods like `Output`, `BodySlide`, `Nemesis`, `Pandora`, `FNIS`, `Synthesis`, `DynDOLOD`, `xLODGen` are auto-detected) |
 | `ForceRebuild` | `0` | Set `1` to force a one-time full rebuild |
 | `LogLevel` | `1` | `0` Off / `1` Summary / `2` Verbose |
 | `CacheDir` | *(empty)* | Defaults to `%LOCALAPPDATA%\SkyrimFastStart`. **Do not** point this at MO2 `overwrite` or `mods`. |

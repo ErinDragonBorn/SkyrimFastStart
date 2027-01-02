@@ -21,10 +21,11 @@
 namespace sfs {
 
 struct Config {
-    bool         enableDirCache{ true };
-    bool         enableShaderCache{ true };
-    bool         deepModScan{ false };
-    bool         forceRebuild{ false };
+    bool                      enableDirCache{ true };
+    bool                      enableShaderCache{ true };
+    bool                      deepModScan{ false };
+    std::vector<std::wstring> deepScanMods;
+    bool                      forceRebuild{ false };
     bool         disableDirCacheAtDataLoaded{ true };
     std::wstring cacheDir;  // Empty -> %LOCALAPPDATA%\SkyrimFastStart
     std::wstring logDir;    // Empty -> My Games\Skyrim SE/VR\SKSE; "overwrite" -> Data\SKSE\Plugins
@@ -197,6 +198,121 @@ inline std::wstring ResolveDefaultCacheDir() {
     return g_gameDir + L"SkyrimFastStartCache";
 }
 
+inline std::wstring ReadIniValueUtf8(const std::wstring& iniPath, const char* targetSection, const char* targetKey) {
+    HANDLE h = CreateFileW(iniPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 4LL * 1024 * 1024) {
+        CloseHandle(h);
+        return {};
+    }
+    std::string raw(static_cast<std::size_t>(sz.QuadPart), '\0');
+    DWORD got = 0;
+    BOOL ok = ReadFile(h, raw.data(), static_cast<DWORD>(raw.size()), &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got == 0) return {};
+    raw.resize(got);
+
+    // UTF-16LE BOM fallback to Windows API
+    if (raw.size() >= 2 &&
+        static_cast<unsigned char>(raw[0]) == 0xFF &&
+        static_cast<unsigned char>(raw[1]) == 0xFE) {
+        wchar_t buf[2048]{};
+        DWORD n = GetPrivateProfileStringW(
+            Utf8ToWide(targetSection).c_str(),
+            Utf8ToWide(targetKey).c_str(),
+            L"", buf, 2048, iniPath.c_str());
+        return std::wstring(buf, n);
+    }
+
+    if (raw.size() >= 3 &&
+        static_cast<unsigned char>(raw[0]) == 0xEF &&
+        static_cast<unsigned char>(raw[1]) == 0xBB &&
+        static_cast<unsigned char>(raw[2]) == 0xBF) {
+        raw.erase(0, 3);
+    }
+
+    std::string curSection;
+    std::size_t pos = 0;
+    while (pos < raw.size()) {
+        std::size_t nl = raw.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
+        pos = (nl == std::string::npos) ? raw.size() : (nl + 1);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+
+        auto ltrim = [](std::string& s) {
+            std::size_t i = 0;
+            while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
+            if (i > 0) s.erase(0, i);
+        };
+        auto rtrim = [](std::string& s) {
+            while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+        };
+
+        ltrim(line);
+        rtrim(line);
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line.front() == '[' && line.back() == ']') {
+            curSection = line.substr(1, line.size() - 2);
+            ltrim(curSection);
+            rtrim(curSection);
+            continue;
+        }
+        if (_stricmp(curSection.c_str(), targetSection) != 0) continue;
+        std::size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        rtrim(key);
+        if (_stricmp(key.c_str(), targetKey) != 0) continue;
+        std::string val = line.substr(eq + 1);
+        ltrim(val);
+        rtrim(val);
+        if (val.empty()) return {};
+
+        int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, val.data(), static_cast<int>(val.size()), nullptr, 0);
+        UINT cp = CP_UTF8;
+        DWORD flags = MB_ERR_INVALID_CHARS;
+        if (wlen <= 0) {
+            cp = CP_ACP;
+            flags = 0;
+            wlen = MultiByteToWideChar(cp, flags, val.data(), static_cast<int>(val.size()), nullptr, 0);
+        }
+        if (wlen <= 0) return {};
+        std::wstring out(static_cast<std::size_t>(wlen), L'\0');
+        MultiByteToWideChar(cp, flags, val.data(), static_cast<int>(val.size()), out.data(), wlen);
+        return out;
+    }
+    return {};
+}
+
+inline std::vector<std::wstring> ParseDeepScanModsList(const std::wstring& raw) {
+    std::vector<std::wstring> out;
+    std::wstring cur;
+    auto flush = [&]() {
+        std::size_t a = 0;
+        while (a < cur.size() && (cur[a] == L' ' || cur[a] == L'\t')) ++a;
+        std::size_t b = cur.size();
+        while (b > a && (cur[b - 1] == L' ' || cur[b - 1] == L'\t')) --b;
+        if (b > a) {
+            std::wstring tok;
+            tok.reserve(b - a);
+            for (std::size_t i = a; i < b; ++i) tok.push_back(FastLowerW(cur[i]));
+            out.push_back(std::move(tok));
+        }
+        cur.clear();
+    };
+    for (wchar_t c : raw) {
+        if (c == L',' || c == L'\xFF0C') {
+            flush();
+        } else {
+            cur.push_back(c);
+        }
+    }
+    flush();
+    return out;
+}
+
 inline void LoadConfigFromIni(const std::wstring& iniPath) {
     auto readBool = [&](const wchar_t* sec, const wchar_t* key, bool def) -> bool {
         return GetPrivateProfileIntW(sec, key, def ? 1 : 0, iniPath.c_str()) != 0;
@@ -214,6 +330,7 @@ inline void LoadConfigFromIni(const std::wstring& iniPath) {
     g_cfg.enableDirCache              = readBool(L"General", L"EnableDirCache", true);
     g_cfg.enableShaderCache           = readBool(L"General", L"EnableShaderCache", true);
     g_cfg.deepModScan                 = readBool(L"General", L"DeepModScan", false);
+    g_cfg.deepScanMods                = ParseDeepScanModsList(ReadIniValueUtf8(iniPath, "General", "DeepScanMods"));
     g_cfg.forceRebuild                = readBool(L"General", L"ForceRebuild", false);
     g_cfg.disableDirCacheAtDataLoaded = readBool(L"General", L"DisableDirCacheAtDataLoaded", true);
     g_cfg.logLevel                    = static_cast<int>(GetPrivateProfileIntW(L"General", L"LogLevel", 1, iniPath.c_str()));

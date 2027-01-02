@@ -433,6 +433,34 @@ bool HashFileContent(Hasher128& h, const std::wstring& path) {
     return true;
 }
 
+bool ShouldAutoDeepScanMod(const std::wstring& modName) {
+    std::wstring lower;
+    lower.reserve(modName.size());
+    for (wchar_t c : modName) lower.push_back(FastLowerW(c));
+
+    static constexpr const wchar_t* kOutputKeywords[] = {
+        L"output",
+        L"bodyslide",
+        L"nemesis",
+        L"pandora",
+        L"fnis",
+        L"synthesis",
+        L"dyndolod",
+        L"xlodgen"
+    };
+    for (const wchar_t* kw : kOutputKeywords) {
+        if (lower.find(kw) != std::wstring::npos) {
+            return true;
+        }
+    }
+    for (const auto& custom : g_cfg.deepScanMods) {
+        if (!custom.empty() && lower.find(custom) != std::wstring::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 Hash128 ComputeSingleModLayerFp(const std::wstring& modPath, bool recursiveAssets, int maxDepth = 6) {
     Hasher128 h;
     const std::uint32_t kLayerFpVer = (recursiveAssets && maxDepth > 6) ? 3u : 2u;
@@ -519,6 +547,7 @@ FingerprintResult ComputeEnvironmentFingerprints() {
 
                 std::reverse(enabledTopDown.begin(), enabledTopDown.end());
                 res.layers.reserve(enabledTopDown.size() + 2);
+                std::vector<std::size_t> deepLayerIndices;
 
                 for (const auto& modName : enabledTopDown) {
                     std::wstring modPath = mo2.modsDir + L"\\" + modName;
@@ -530,7 +559,9 @@ FingerprintResult ComputeEnvironmentFingerprints() {
                     ModLayerInfo layer{};
                     layer.key     = L"mod:" + modName;
                     layer.path    = modPath;
-                    if (!g_cfg.deepModScan) {
+                    if (g_cfg.deepModScan || ShouldAutoDeepScanMod(modName)) {
+                        deepLayerIndices.push_back(res.layers.size());
+                    } else {
                         layer.layerFp = ComputeSingleModLayerFp(modPath, false, 6);
                     }
                     res.layers.push_back(std::move(layer));
@@ -546,31 +577,33 @@ FingerprintResult ComputeEnvironmentFingerprints() {
                     // Also track Community Shaders user settings so toggling CS features invalidates stale shader cache
                     HashFileStat(shdH, modPath + L"\\SKSE\\Plugins\\CommunityShaders\\SettingsUser.json");
                 }
-            }
-        }
 
-        if (g_cfg.deepModScan && res.enabledModsChecked > 0) {
-            std::atomic<std::size_t> next{ 0 };
-            auto worker = [&]() {
-                for (;;) {
-                    const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
-                    if (i >= res.layers.size()) break;
-                    if (res.layers[i].key.rfind(L"mod:", 0) == 0) {
-                        res.layers[i].layerFp = ComputeSingleModLayerFp(res.layers[i].path, true, 32);
+                if (deepLayerIndices.size() == 1) {
+                    const std::size_t li = deepLayerIndices[0];
+                    res.layers[li].layerFp = ComputeSingleModLayerFp(res.layers[li].path, true, 32);
+                } else if (deepLayerIndices.size() > 1) {
+                    std::atomic<std::size_t> next{ 0 };
+                    auto worker = [&]() {
+                        for (;;) {
+                            const std::size_t pos = next.fetch_add(1, std::memory_order_relaxed);
+                            if (pos >= deepLayerIndices.size()) break;
+                            const std::size_t li = deepLayerIndices[pos];
+                            res.layers[li].layerFp = ComputeSingleModLayerFp(res.layers[li].path, true, 32);
+                        }
+                    };
+                    const unsigned int hw = std::thread::hardware_concurrency();
+                    const std::size_t numThreads = std::min<std::size_t>(
+                        deepLayerIndices.size(),
+                        std::min(8u, std::max(2u, hw)));
+                    std::vector<std::thread> threads;
+                    threads.reserve(numThreads);
+                    for (std::size_t t = 0; t < numThreads; ++t) {
+                        threads.emplace_back(worker);
+                    }
+                    for (auto& th : threads) {
+                        th.join();
                     }
                 }
-            };
-            const unsigned int hw = std::thread::hardware_concurrency();
-            const std::size_t numThreads = std::min<std::size_t>(
-                res.enabledModsChecked,
-                std::min(8u, std::max(2u, hw)));
-            std::vector<std::thread> threads;
-            threads.reserve(numThreads);
-            for (std::size_t t = 0; t < numThreads; ++t) {
-                threads.emplace_back(worker);
-            }
-            for (auto& th : threads) {
-                th.join();
             }
         }
 
@@ -624,6 +657,16 @@ FingerprintResult ComputeEnvironmentFingerprints() {
                     }
                 } else if (HashFileStat(dirH, sub)) {
                     HashDirRecursiveStats(dirH, sub, g_cfg.deepModScan ? 32 : 1, dummyFiles, false);
+                }
+            }
+
+            if (!g_cfg.deepModScan) {
+                std::wstring oarDir = vanillaData + L"\\meshes\\actors\\character\\animations\\OpenAnimationReplacer";
+                DWORD oarAttr = GetFileAttributesW(oarDir.c_str());
+                if (oarAttr != INVALID_FILE_ATTRIBUTES && (oarAttr & FILE_ATTRIBUTE_DIRECTORY)) {
+                    dirH.UpdateWStr(oarDir);
+                    dirH.UpdatePod(oarAttr);
+                    HashDirRecursiveStats(dirH, oarDir, 16, dummyFiles, false);
                 }
             }
         }

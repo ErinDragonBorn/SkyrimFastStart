@@ -386,6 +386,86 @@ int main() {
                     static_cast<unsigned>(st.cachedDirCount));
     }
 
+    // Phase 3h: Auto deep-scan for output mods, UTF-8 DeepScanMods=, and non-MO2 OAR tracking
+    {
+        const std::wstring mo2Out = sandbox + L"\\MO2Out";
+        const std::wstring modsDir = mo2Out + L"\\mods";
+        const std::wstring profDir = mo2Out + L"\\profiles\\Default";
+        const std::wstring bsDir   = modsDir + L"\\BodySlide Output\\meshes\\armor\\druid";
+        const std::wstring regDir  = modsDir + L"\\RegularMod\\interface\\skyui\\sub";
+        const std::wstring zhDir   = modsDir + L"\\\u6211\u7684\u8EAB\u5F62\\meshes\\armor\\a"; // 我的身形
+        sfs::EnsureDirectoryTree(bsDir);
+        sfs::EnsureDirectoryTree(regDir);
+        sfs::EnsureDirectoryTree(zhDir);
+        sfs::EnsureDirectoryTree(profDir);
+        CreateTextFile(bsDir + L"\\body.nif", "nif");
+        CreateTextFile(regDir + L"\\a.swf", "swf");
+        CreateTextFile(zhDir + L"\\b.nif", "nif");
+        CreateTextFile(mo2Out + L"\\ModOrganizer.ini",
+            "[General]\n"
+            "selected_profile=Default\n"
+            "[Settings]\n"
+            "mod_directory=%BASE_DIR%/mods\n");
+        CreateTextFile(profDir + L"\\modlist.txt",
+            "+\xE6\x88\x91\xE7\x9A\x84\xE8\xBA\xAB\xE5\xBD\xA2\n"
+            "+BodySlide Output\n"
+            "+RegularMod\n");
+
+        const std::wstring testIni = sandbox + L"\\test_sfs.ini";
+        CreateTextFile(testIni,
+            "\xEF\xBB\xBF[General]\n"
+            "DeepModScan=0\n"
+            "DeepScanMods=\xE8\xBA\xAB\xE5\xBD\xA2\n");
+
+        std::wstring oldMo2  = sfs::g_cfg.mo2Root;
+        bool oldDeep         = sfs::g_cfg.deepModScan;
+        auto oldCustom       = sfs::g_cfg.deepScanMods;
+        std::wstring oldCache = sfs::g_cacheDir;
+
+        sfs::LoadConfigFromIni(testIni);
+        assert(!sfs::g_cfg.deepModScan);
+        assert(sfs::g_cfg.deepScanMods.size() == 1);
+        sfs::g_cfg.mo2Root = mo2Out;
+
+        auto findLayerFp = [](const sfs::FingerprintResult& fp, const std::wstring& key) -> sfs::Hash128 {
+            for (const auto& l : fp.layers) {
+                if (l.key == key) return l.layerFp;
+            }
+            assert(false && "Expected layer key missing");
+            return {};
+        };
+
+        Sleep(25);
+        auto fp1 = sfs::ComputeEnvironmentFingerprints();
+        CreateTextFile(bsDir + L"\\body2.nif", "nif2");
+        CreateTextFile(zhDir + L"\\b2.nif", "nif2");
+        CreateTextFile(regDir + L"\\a2.swf", "swf2");
+        Sleep(25);
+        auto fp2 = sfs::ComputeEnvironmentFingerprints();
+
+        assert(findLayerFp(fp1, L"mod:BodySlide Output") != findLayerFp(fp2, L"mod:BodySlide Output"));
+        assert(findLayerFp(fp1, L"mod:\u6211\u7684\u8EAB\u5F62") != findLayerFp(fp2, L"mod:\u6211\u7684\u8EAB\u5F62"));
+        assert(findLayerFp(fp1, L"mod:RegularMod") == findLayerFp(fp2, L"mod:RegularMod"));
+
+        // Non-MO2 OAR directory tracking with DeepModScan=0
+        sfs::g_cfg.mo2Root.clear();
+        const std::wstring oarPack = gameDir + L"Data\\meshes\\actors\\character\\animations\\OpenAnimationReplacer\\MyPack\\1000";
+        sfs::EnsureDirectoryTree(oarPack);
+        (void)sfs::ComputeEnvironmentFingerprints();
+        Sleep(25);
+        auto nOar1 = sfs::ComputeEnvironmentFingerprints();
+        CreateTextFile(oarPack + L"\\idle.hkx", "hkx");
+        Sleep(25);
+        auto nOar2 = sfs::ComputeEnvironmentFingerprints();
+        assert(nOar1.dirFingerprint != nOar2.dirFingerprint);
+
+        sfs::g_cfg.mo2Root      = oldMo2;
+        sfs::g_cfg.deepModScan  = oldDeep;
+        sfs::g_cfg.deepScanMods = oldCustom;
+        sfs::g_cacheDir         = oldCache;
+        std::printf("[PASS] Auto deep-scan output mods, UTF-8 DeepScanMods=, and non-MO2 OAR tracking\n");
+    }
+
     // Phase 4 (optional): Benchmark against a real MO2 setup when env vars are provided
     const std::wstring envMo2  = GetEnvW(L"SFS_TEST_MO2_ROOT");
     const std::wstring envGame = GetEnvW(L"SFS_TEST_GAME_DIR");

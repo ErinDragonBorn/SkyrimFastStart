@@ -76,7 +76,7 @@ struct SKSEMessagingInterface {
 };
 
 constexpr std::uint32_t kInterface_Messaging = 5;
-constexpr std::uint32_t kPluginVersion       = 0x01000500u; // v1.0.5
+constexpr std::uint32_t kPluginVersion       = 0x01000600u; // v1.0.6
 
 HMODULE                g_hModule{ nullptr };
 std::atomic<bool>      g_preloaded{ false };
@@ -108,7 +108,7 @@ void DoPreloadInit(const char* caller) {
     g_forceRebuildEffective = sfs::g_cfg.forceRebuild;
 
     SFS_LOG("============================================================");
-    SFS_LOG("SkyrimFastStart v1.0.5 initializing via %s", caller);
+    SFS_LOG("SkyrimFastStart v1.0.6 initializing via %s", caller);
     SFS_LOG("GameDir  : %s", sfs::WideToUtf8(sfs::g_gameDir).c_str());
     SFS_LOG("CacheDir : %s", sfs::WideToUtf8(sfs::g_cacheDir).c_str());
     {
@@ -120,10 +120,11 @@ void DoPreloadInit(const char* caller) {
             SFS_LOG("[Core] WARN: CacheDir is inside GameDir\\Data\\ — this can cause repeated cache rebuilds! Please move CacheDir outside Data\\.");
         }
     }
-    SFS_LOG("Options  : DirCache=%d, ShaderCache=%d, DeepModScan=%d, ForceRebuild=%d",
+    SFS_LOG("Options  : DirCache=%d, ShaderCache=%d, DeepModScan=%d, DeepScanMods=%zu, ForceRebuild=%d",
             sfs::g_cfg.enableDirCache ? 1 : 0,
             sfs::g_cfg.enableShaderCache ? 1 : 0,
             sfs::g_cfg.deepModScan ? 1 : 0,
+            sfs::g_cfg.deepScanMods.size(),
             g_forceRebuildEffective ? 1 : 0);
 
     if (!EnsureMinHookInit()) return;

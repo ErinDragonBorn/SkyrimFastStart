@@ -31,7 +31,7 @@
 
 ## 安装&使用
 
-1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.5.zip`，作为普通 MOD 安装并启用。
+1. 在 [Releases](../../releases) 下载 `SkyrimFastStart_v1.0.6.zip`，作为普通 MOD 安装并启用。
 2. 启动两次游戏：第 1 次建立缓存，第 2 次启动后能更快加载启动速度。
 
 ## 配置说明
@@ -44,6 +44,7 @@
 | `EnableShaderCache` | `1` | 着色器编译硬盘缓存开关（`1` / `0`） |
 | `DisableDirCacheAtDataLoaded` | `1` | 进主菜单后关闭目录缓存（推荐 `1`） |
 | `DeepModScan` | `0` | 多线程深度递归扫描已启用 MO2 MOD 子文件夹，检测直接手改 MOD 内部文件（`0` 关/最快，`1` 开） |
+| `DeepScanMods` | *(留空)* | 仅限 MO2：逗号分隔的 MOD 文件夹关键词，即使 `DeepModScan=0` 也始终深层扫描（支持中文；已自动内置 `Output`/`BodySlide`/`Nemesis`/`Pandora`/`FNIS`/`Synthesis`/`DynDOLOD`/`xLODGen`） |
 | `ForceRebuild` | `0` | 设为 `1` 强制重建一次缓存 |
 | `LogLevel` | `1` | `0` 关 / `1` 摘要 / `2` 详细 |
 | `CacheDir` | *(留空)* | 默认 `%LOCALAPPDATA%\SkyrimFastStart`，**切勿**设为 MO2 的 `overwrite` 或 `mods` 目录 |
