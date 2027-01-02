@@ -316,6 +316,26 @@ CachedEntry MakeDotEntry(const wchar_t* dotName) {
 
 } // namespace
 
+std::uint32_t ClearModCardsCache() {
+    if (g_cacheDir.empty()) return 0;
+    const std::wstring cardsRoot = g_cacheDir + L"\\ModCards";
+    const std::wstring pattern   = cardsRoot + L"\\*.card";
+    WIN32_FIND_DATAW fd{};
+    HANDLE fh = FindFirstFileW(pattern.c_str(), &fd);
+    if (fh == INVALID_HANDLE_VALUE) return 0;
+
+    std::uint32_t removed = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::wstring fullPath = cardsRoot + L"\\" + fd.cFileName;
+        if (DeleteFileW(fullPath.c_str())) {
+            ++removed;
+        }
+    } while (FindNextFileW(fh, &fd));
+    FindClose(fh);
+    return removed;
+}
+
 bool BuildMergedDirTableIncremental(
     const FingerprintResult&         fp,
     bool                             forceRebuild,
@@ -343,32 +363,39 @@ bool BuildMergedDirTableIncremental(
     std::atomic<std::size_t> nextIdx{ 0 };
     std::atomic<std::uint32_t> reused{ 0 };
     std::atomic<std::uint32_t> rebuilt{ 0 };
-    std::atomic<bool> fatalVanillaMissing{ false };
 
     const std::uint64_t tScan0 = NowMs();
+
+    // Under MO2 USVFS, NEVER scan <GameDir>\Data directly (that would see virtual files!).
+    // Validate vanilla.card upfront before spawning workers.
+    if (underUsvfs) {
+        for (std::size_t i = 0; i < nLayers; ++i) {
+            if (!fp.layers[i].isVanilla) continue;
+            const std::wstring vanillaCardPath = BuildCardFilePath(cardsRoot, fp.layers[i]);
+            if (forceRebuild || !LoadModCard(vanillaCardPath, fp.layers[i].layerFp, true, L"", loadedCards[i])) {
+                DeleteFileW(vanillaCardPath.c_str());
+                SFS_LOG("[ModCache] vanilla.card missing or outdated under USVFS; falling back to passive record mode.");
+                outStats.scanLoadMs = NowMs() - tScan0;
+                return false;
+            }
+            reused.fetch_add(1, std::memory_order_relaxed);
+            break;
+        }
+    }
+
     unsigned int hw = std::thread::hardware_concurrency();
     const unsigned int numThreads = std::min<unsigned int>(8u, std::max<unsigned int>(2u, hw == 0 ? 4u : hw));
 
     auto worker = [&]() {
         for (;;) {
             const std::size_t i = nextIdx.fetch_add(1, std::memory_order_relaxed);
-            if (i >= nLayers || fatalVanillaMissing.load(std::memory_order_relaxed)) break;
+            if (i >= nLayers) break;
 
             const ModLayerInfo& layer = fp.layers[i];
-            const std::wstring cardPath = BuildCardFilePath(cardsRoot, layer);
-
             if (layer.isVanilla && underUsvfs) {
-                // Under MO2 USVFS, NEVER scan <GameDir>\Data directly (that would see virtual files!).
-                // If ForceRebuild is requested or vanilla.card is missing/outdated (e.g. v2 format),
-                // remove it so passive record mode re-bootstraps a clean v3 vanilla.card.
-                if (forceRebuild || !LoadModCard(cardPath, layer.layerFp, true, L"", loadedCards[i])) {
-                    DeleteFileW(cardPath.c_str());
-                    fatalVanillaMissing.store(true, std::memory_order_relaxed);
-                } else {
-                    reused.fetch_add(1, std::memory_order_relaxed);
-                }
                 continue;
             }
+            const std::wstring cardPath = BuildCardFilePath(cardsRoot, layer);
 
             if (!forceRebuild && LoadModCard(cardPath, layer.layerFp, false, layer.isVanilla ? L"" : layer.path, loadedCards[i])) {
                 reused.fetch_add(1, std::memory_order_relaxed);
@@ -394,11 +421,6 @@ bool BuildMergedDirTableIncremental(
     outStats.scanLoadMs   = NowMs() - tScan0;
     outStats.cardsReused  = reused.load();
     outStats.cardsRebuilt = rebuilt.load();
-
-    if (fatalVanillaMissing.load()) {
-        SFS_LOG("[ModCache] vanilla.card missing under USVFS; falling back to passive record mode.");
-        return false;
-    }
 
     // Sequential priority merge (layer 0 = vanilla lowest -> mods -> overwrite highest)
     const std::uint64_t tMerge0 = NowMs();

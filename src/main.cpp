@@ -111,6 +111,7 @@ void DoPreloadInit(const char* caller) {
     SFS_LOG("SkyrimFastStart v1.0.7 initializing via %s", caller);
     SFS_LOG("GameDir  : %s", sfs::WideToUtf8(sfs::g_gameDir).c_str());
     SFS_LOG("CacheDir : %s", sfs::WideToUtf8(sfs::g_cacheDir).c_str());
+    SFS_LOG("IniPath  : %s", sfs::WideToUtf8(sfs::g_iniPath).c_str());
     {
         std::wstring cacheLower = sfs::ToLowerNormalizePath(sfs::g_cacheDir.c_str());
         if (!cacheLower.empty() && cacheLower.back() != L'\\') cacheLower.push_back(L'\\');

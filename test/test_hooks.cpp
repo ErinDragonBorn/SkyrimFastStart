@@ -529,12 +529,46 @@ int main() {
         tbl2.reset();
 
         const std::wstring testIni = v107Dir + L"\\SkyrimFastStart.ini";
-        CreateTextFile(testIni, "[General]\r\nEnableDirCache=1\r\nForceRebuild=1\r\nLogLevel=2\r\n");
+        const std::string iniContent =
+            "\xEF\xBB\xBF[General]\r\n"
+            "; 中文注释保持不变\r\n"
+            "EnableDirCache=1\r\n"
+            "ForceRebuild=1 ; inline comment\r\n"
+            "LogLevel=2\r\n";
+        CreateTextFile(testIni, iniContent.c_str());
         sfs::g_iniPath = testIni;
         assert(sfs::ResetForceRebuildInIni());
-        assert(GetPrivateProfileIntW(L"General", L"ForceRebuild", 99, testIni.c_str()) == 0);
-        assert(GetPrivateProfileIntW(L"General", L"EnableDirCache", 0, testIni.c_str()) == 1);
-        assert(GetPrivateProfileIntW(L"General", L"LogLevel", 0, testIni.c_str()) == 2);
+        assert(sfs::ReadIniValueUtf8(testIni, "General", "ForceRebuild") == L"0 ; inline comment");
+        assert(sfs::ReadIniValueUtf8(testIni, "General", "EnableDirCache") == L"1");
+        assert(sfs::ReadIniValueUtf8(testIni, "General", "LogLevel") == L"2");
+        {
+            std::string updated;
+            HANDLE hi = CreateFileW(testIni.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            assert(hi != INVALID_HANDLE_VALUE);
+            DWORD sz = GetFileSize(hi, nullptr);
+            updated.resize(sz);
+            DWORD got = 0;
+            assert(ReadFile(hi, updated.data(), sz, &got, nullptr) && got == sz);
+            CloseHandle(hi);
+            assert(updated.compare(0, 3, "\xEF\xBB\xBF") == 0);
+            assert(updated.find("; 中文注释保持不变") != std::string::npos);
+            assert(updated.find("ForceRebuild=0 ; inline comment\r\n") != std::string::npos);
+        }
+
+        const std::wstring orphanCard = cache107 + L"\\ModCards\\orphan_old_mod.card";
+        const std::wstring dummySnap  = cache107 + L"\\SkyrimFastStart_DirCache.bin";
+        CreateTextFile(orphanCard, "orphan");
+        CreateTextFile(dummySnap, "dummy");
+        assert(GetFileAttributesW(orphanCard.c_str()) != INVALID_FILE_ATTRIBUTES);
+        const std::uint32_t cleared = sfs::ClearModCardsCache();
+        assert(cleared >= 2);
+        assert(GetFileAttributesW(orphanCard.c_str()) == INVALID_FILE_ATTRIBUTES);
+
+        sfs::IncrementalBuildStats st3{};
+        std::shared_ptr<const sfs::DirTable> tbl3;
+        assert(sfs::BuildMergedDirTableIncremental(fp2, true, tbl3, st3));
+        assert(st3.cardsRebuilt == st3.totalLayers && st3.cardsReused == 0);
+        tbl3.reset();
 
         sfs::g_cfg.mo2Root     = oldMo2;
         sfs::g_cfg.deepModScan = oldDeep;

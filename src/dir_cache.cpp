@@ -1403,6 +1403,13 @@ bool InitDirCacheV2(const FingerprintResult& fp, bool forceRebuild, IncrementalB
     g_replayMode       = false;
     g_dirty            = false;
 
+    if (forceRebuild) {
+        DeleteFileW(g_dirCacheFilePath.c_str());
+        const std::uint32_t clearedCards = ClearModCardsCache();
+        SFS_LOG("[DirCache] ForceRebuild active: cleared %u cached card(s) and DirCache snapshot.",
+                static_cast<unsigned>(clearedCards));
+    }
+
     // 1. Incremental per-MOD path: reuse unchanged mod cards (~31 ms) + merge in MO2 priority order (~94 ms).
     //    No separate merged DirCache.bin snapshot is needed.
     if (!fp.detectedMo2Root.empty() && !fp.layers.empty()) {

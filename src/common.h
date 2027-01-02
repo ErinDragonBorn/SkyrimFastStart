@@ -16,6 +16,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sfs {
@@ -367,13 +368,150 @@ inline std::wstring ResolveRealFilePath(const std::wstring& path) {
 
 inline bool ResetForceRebuildInIni() {
     if (g_iniPath.empty()) return false;
-    BOOL ok = WritePrivateProfileStringW(L"General", L"ForceRebuild", L"0", g_iniPath.c_str());
+
+    HANDLE h = CreateFileW(g_iniPath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        SFS_LOG("[Config] WARN: Failed to reset ForceRebuild to 0 in %s (err=%lu)",
+                WideToUtf8(g_iniPath).c_str(), static_cast<unsigned long>(GetLastError()));
+        return false;
+    }
+
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 4LL * 1024 * 1024) {
+        const DWORD err = GetLastError();
+        CloseHandle(h);
+        SFS_LOG("[Config] WARN: Failed to reset ForceRebuild to 0 in %s (err=%lu)",
+                WideToUtf8(g_iniPath).c_str(), static_cast<unsigned long>(err));
+        return false;
+    }
+
+    std::string raw(static_cast<std::size_t>(sz.QuadPart), '\0');
+    DWORD got = 0;
+    if (!ReadFile(h, raw.data(), static_cast<DWORD>(raw.size()), &got, nullptr) || got == 0) {
+        const DWORD err = GetLastError();
+        CloseHandle(h);
+        SFS_LOG("[Config] WARN: Failed to reset ForceRebuild to 0 in %s (err=%lu)",
+                WideToUtf8(g_iniPath).c_str(), static_cast<unsigned long>(err));
+        return false;
+    }
+    raw.resize(got);
+
+    // UTF-16LE BOM fallback to Windows API
+    if (raw.size() >= 2 &&
+        static_cast<unsigned char>(raw[0]) == 0xFF &&
+        static_cast<unsigned char>(raw[1]) == 0xFE) {
+        CloseHandle(h);
+        BOOL ok = WritePrivateProfileStringW(L"General", L"ForceRebuild", L"0", g_iniPath.c_str());
+        if (ok) {
+            SFS_LOG("[Config] ForceRebuild automatically reset to 0 in %s", WideToUtf8(g_iniPath).c_str());
+            return true;
+        }
+        SFS_LOG("[Config] WARN: Failed to reset ForceRebuild to 0 in %s (err=%lu)",
+                WideToUtf8(g_iniPath).c_str(), static_cast<unsigned long>(GetLastError()));
+        return false;
+    }
+
+    std::string out;
+    out.reserve(raw.size() + 4);
+    std::size_t pos = 0;
+    if (raw.size() >= 3 &&
+        static_cast<unsigned char>(raw[0]) == 0xEF &&
+        static_cast<unsigned char>(raw[1]) == 0xBB &&
+        static_cast<unsigned char>(raw[2]) == 0xBF) {
+        out.append(raw, 0, 3);
+        pos = 3;
+    }
+
+    auto ltrimIdx = [](const std::string& s, std::size_t start, std::size_t end) {
+        while (start < end && (s[start] == ' ' || s[start] == '\t')) ++start;
+        return start;
+    };
+    auto rtrimIdx = [](const std::string& s, std::size_t start, std::size_t end) {
+        while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t')) --end;
+        return end;
+    };
+
+    std::string curSection;
+    bool modified = false;
+
+    while (pos < raw.size()) {
+        std::size_t nl = raw.find('\n', pos);
+        std::size_t lineEnd = (nl == std::string::npos) ? raw.size() : nl;
+        std::string_view eol = (nl == std::string::npos) ? std::string_view{} : std::string_view(raw.data() + nl, 1);
+        if (lineEnd > pos && raw[lineEnd - 1] == '\r') {
+            --lineEnd;
+            eol = (nl == std::string::npos) ? std::string_view(raw.data() + lineEnd, 1) : std::string_view(raw.data() + lineEnd, 2);
+        }
+
+        std::string line = raw.substr(pos, lineEnd - pos);
+        std::size_t tStart = ltrimIdx(line, 0, line.size());
+        std::size_t tEnd   = rtrimIdx(line, tStart, line.size());
+
+        bool lineReplaced = false;
+        if (tEnd > tStart && line[tStart] != ';' && line[tStart] != '#') {
+            if (line[tStart] == '[' && line[tEnd - 1] == ']') {
+                std::size_t sStart = ltrimIdx(line, tStart + 1, tEnd - 1);
+                std::size_t sEnd   = rtrimIdx(line, sStart, tEnd - 1);
+                curSection = line.substr(sStart, sEnd - sStart);
+            } else if (_stricmp(curSection.c_str(), "General") == 0) {
+                std::size_t eq = line.find('=', tStart);
+                if (eq != std::string::npos && eq < tEnd) {
+                    std::size_t kEnd = rtrimIdx(line, tStart, eq);
+                    std::string key = line.substr(tStart, kEnd - tStart);
+                    if (_stricmp(key.c_str(), "ForceRebuild") == 0) {
+                        std::size_t valStart = eq + 1;
+                        std::size_t commentPos = line.find_first_of(";#", valStart);
+                        std::string prefix = line.substr(0, valStart);
+                        std::string suffix;
+                        if (commentPos != std::string::npos) {
+                            std::size_t wsStart = commentPos;
+                            while (wsStart > valStart && (line[wsStart - 1] == ' ' || line[wsStart - 1] == '\t')) {
+                                --wsStart;
+                            }
+                            suffix = line.substr(wsStart);
+                        }
+                        out.append(prefix);
+                        out.push_back('0');
+                        out.append(suffix);
+                        out.append(eol.data(), eol.size());
+                        lineReplaced = true;
+                        modified = true;
+                    }
+                }
+            }
+        }
+
+        if (!lineReplaced) {
+            out.append(raw, pos, (nl == std::string::npos ? raw.size() : nl + 1) - pos);
+        }
+
+        pos = (nl == std::string::npos) ? raw.size() : (nl + 1);
+    }
+
+    bool ok = true;
+    if (modified) {
+        if (SetFilePointer(h, 0, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
+            ok = false;
+        } else {
+            DWORD written = 0;
+            if (!WriteFile(h, out.data(), static_cast<DWORD>(out.size()), &written, nullptr) || written != out.size()) {
+                ok = false;
+            } else if (!SetEndOfFile(h) || !FlushFileBuffers(h)) {
+                ok = false;
+            }
+        }
+    }
+
+    const DWORD err = ok ? 0 : GetLastError();
+    CloseHandle(h);
+
     if (ok) {
         SFS_LOG("[Config] ForceRebuild automatically reset to 0 in %s", WideToUtf8(g_iniPath).c_str());
         return true;
     }
     SFS_LOG("[Config] WARN: Failed to reset ForceRebuild to 0 in %s (err=%lu)",
-            WideToUtf8(g_iniPath).c_str(), static_cast<unsigned long>(GetLastError()));
+            WideToUtf8(g_iniPath).c_str(), static_cast<unsigned long>(err));
     return false;
 }
 

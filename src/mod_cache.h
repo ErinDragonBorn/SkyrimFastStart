@@ -19,6 +19,9 @@ struct IncrementalBuildStats {
     std::uint64_t mergeMs{ 0 };
 };
 
+// Deletes all *.card files in <CacheDir>\ModCards\ and returns the count removed.
+std::uint32_t ClearModCardsCache();
+
 // Loads unchanged per-MOD cards from <CacheDir>\ModCards\, rescans ONLY changed/new mod folders
 // directly on NVMe in parallel, writes updated cards atomically, and merges all enabled layers
 // in exact MO2 priority order (lowest -> highest) into an immutable DirTable.
